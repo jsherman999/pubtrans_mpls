@@ -18,6 +18,7 @@ let data, adjacency, edgeLookup, vehicles = [], requests = [];
 let queueHistory = [], maxQueued = 0, lastQueueSample = -5;
 let running = true, speedIndex = 0, demand = 120, simTime = 0;
 let fleetCounts = [20, 6, 4], nextVehicleId = 1;
+let sedanShare = 50, sharedCompleted = 0, nextPoolCheck = 0, poolCursor = 0;
 let humans = [], humanRate = 20, humanAccumulator = 0, nextHumanId = 1;
 let signalNodes = new Set(), boundaryNodes = [], humanErrands = [];
 let fleetYieldCount = 0, humanExits = 0, trafficGrid = new Map();
@@ -171,6 +172,7 @@ function createRequest() {
     originName: originPlace.name, destinationName: destinationPlace.name,
     originKind: originPlace.kind, destinationKind: destinationPlace.kind,
     origin: originPlace.node, destination: destinationPlace.node,
+    willing: Math.random() * 100 < sedanShare, shared: false,
     created: simTime, pickup: null, party: 1 + Math.floor(Math.random() * 4)
   };
   requests.push(request);
@@ -186,7 +188,7 @@ function newVehicle(type) {
   const node = transitHub().node;
   return {
     id: nextVehicleId++, type, node, x: data.nodes[node][0], y: data.nodes[node][1],
-    route: [], links: [], state: 'idle', request: null, onboard: 0,
+    route: [], links: [], state: 'idle', trips: [], stops: [], onboard: 0,
     segmentDistance: 0, edgeIndex: -1, distance: 0
   };
 }
@@ -194,6 +196,7 @@ function newVehicle(type) {
 function resetSimulation() {
   selectedTrip = null;
   nextVehicleId = 1;
+  sharedCompleted = 0; nextPoolCheck = 0; poolCursor = 0;
   vehicles = fleetCounts.flatMap((count, type) => Array.from({ length: count }, () => newVehicle(type)));
   document.querySelectorAll('[data-fleet-type]').forEach(input => {
     const value = fleetCounts[Number(input.dataset.fleetType)];
@@ -217,64 +220,148 @@ function resetSimulation() {
 function returnToHub(vehicle) {
   const hubNode = transitHub().node;
   if (vehicle.node === hubNode && !vehicle.route.length) {
-    vehicle.state = 'idle'; vehicle.request = null; vehicle.onboard = 0;
+    vehicle.state = 'idle';
     return;
   }
   const route = findRoute(vehicle.node, hubNode);
   if (!route) return;
-  vehicle.state = 'returning'; vehicle.request = null; vehicle.onboard = 0;
+  vehicle.state = 'returning';
   vehicle.route = route.nodes.slice(1); vehicle.links = route.links;
 }
 
-function beginRide(vehicle) {
-  vehicle.state = 'riding'; vehicle.onboard = vehicle.request.party;
-  vehicle.request.pickup = simTime; waitTotal += simTime - vehicle.request.created;
-  const passengerLabel = vehicle.onboard === 1 ? 'passenger' : 'passengers';
-  logActivity(`${TYPE[vehicle.type].name} ${vehicle.id} picked up ${vehicle.onboard} ${passengerLabel} → ${vehicle.request.destinationName}`);
+function serveStops(vehicle) {
+  while (vehicle.stops[0]?.steps === 0) {
+    const { request, pickup } = vehicle.stops.shift();
+    const name = `${TYPE[vehicle.type].name} ${vehicle.id}`;
+    if (pickup) {
+      request.pickup = simTime;
+      waitTotal += simTime - request.created;
+      vehicle.onboard += request.party;
+      logActivity(`${name} picked up ${request.party} → ${request.destinationName}`);
+    } else {
+      vehicle.onboard -= request.party;
+      vehicle.trips.splice(vehicle.trips.indexOf(request), 1);
+      completed++; rideTotal += simTime - request.pickup;
+      if (request.shared) sharedCompleted++;
+      logActivity(`${name} dropped off ${request.party} at ${request.destinationName}`);
+    }
+  }
+  const riders = vehicle.trips.filter(r => r.pickup !== null);
+  if (riders.length > 1) for (const r of riders) r.shared = true;
+  vehicle.state = vehicle.onboard ? 'riding' : vehicle.trips.length ? 'pickup' : 'idle';
+}
+
+// Keep the current edge when replanning mid-block. Steps identify the exact
+// visit to a stop, even when a route passes the same intersection twice.
+function planStops(vehicle, stops, congestion = congestionRouting) {
+  const links = vehicle.links.slice(0, 1);
+  let node = vehicle.route[0] ?? vehicle.node;
+  let meters = links.length ? Math.hypot(vehicle.x - data.nodes[node][0], vehicle.y - data.nodes[node][1]) : 0;
+  const planned = [];
+  for (const stop of stops) {
+    const leg = findRoute(node, stop.node, congestion);
+    if (!leg) return null;
+    links.push(...leg.links); meters += leg.distance;
+    planned.push({ ...stop, steps: links.length, meters });
+    node = stop.node;
+  }
+  return { stops: planned, links, route: links.map(link => link[0]) };
+}
+
+function assignTrip(vehicle, request, plan) {
+  Object.assign(vehicle, plan);
+  request.tripStart = vehicle.distance;
+  request.tripPath = [[vehicle.x, vehicle.y]];
+  const distance = plan.stops.find(s => s.request === request && !s.pickup).meters;
+  request.maxDistance = distance + Math.min(600, distance * 0.25);
+  vehicle.trips.push(request);
+  serveStops(vehicle);
+}
+
+function tripStops(request) {
+  return [{ request, node: request.origin, pickup: true }, { request, node: request.destination, pickup: false }];
+}
+
+// Screen by proximity before doing directed shortest-path searches. Insert
+// each new stop in the leg nearest to it, preserving existing stop order.
+function poolCandidate(vehicle, request) {
+  if (!vehicle.trips.length || vehicle.type === 2) return null;
+  if (vehicle.type === 0 && (!request.willing || vehicle.trips.some(r => !r.willing))) return null;
+  if (vehicle.trips.reduce((n, r) => n + r.party, request.party) > TYPE[vehicle.type].cap) return null;
+  const [ox, oy] = data.nodes[request.origin], [dx, dy] = data.nodes[request.destination];
+  let nearOrigin = Infinity, nearDest = Infinity, start, end;
+  for (let i = 0; i < vehicle.route.length; i++) {
+    const [x, y] = data.nodes[vehicle.route[i]];
+    const a = (x - ox) ** 2 + (y - oy) ** 2, b = (x - dx) ** 2 + (y - dy) ** 2;
+    if (a < nearOrigin) { nearOrigin = a; start = i + 1; }
+    if (b < nearDest) { nearDest = b; end = i + 1; }
+  }
+  if (nearOrigin > 350 ** 2 || nearDest > 600 ** 2 || start >= end) return null;
+  const [pickup, drop] = tripStops(request);
+  const stops = vehicle.stops.slice();
+  stops.splice(stops.findIndex(s => s.steps >= start), 0, pickup);
+  const before = stops.findIndex(s => s.steps >= end);
+  stops.splice(before + (stops[before].steps === end ? 1 : 0), 0, drop);
+  return { vehicle, stops, score: nearOrigin + nearDest };
+}
+
+function tryPool(request) {
+  const choices = vehicles.map(v => poolCandidate(v, request)).filter(Boolean).sort((a, b) => a.score - b.score);
+  for (const { vehicle, stops } of choices.slice(0, 3)) {
+    const plan = planStops(vehicle, stops);
+    if (!plan) continue;
+    const [pickup, drop] = plan.stops.filter(s => s.request === request);
+    // At least one stretch must actually carry both parties.
+    const overlap = vehicle.trips.some(r => {
+      const start = plan.stops.find(s => s.request === r && s.pickup)?.steps ?? 0;
+      const end = plan.stops.find(s => s.request === r && !s.pickup).steps;
+      return Math.max(start, pickup.steps) < Math.min(end, drop.steps);
+    });
+    if (!overlap || plan.stops.some(s => !s.pickup && s.request !== request &&
+      vehicle.distance - s.request.tripStart + s.meters > s.request.maxDistance)) continue;
+    const direct = findRoute(request.origin, request.destination, false);
+    if (!direct || drop.meters - pickup.meters > direct.distance * 1.35) continue;
+    assignTrip(vehicle, request, plan);
+    logActivity(`${TYPE[vehicle.type].name} ${vehicle.id} added a shared pickup at ${request.originName}`);
+    return true;
+  }
+  return false;
 }
 
 function dispatchRequests() {
-  for (const vehicle of vehicles) {
-    if (vehicle.state !== 'idle' || !requests.length) continue;
-    let requestIndex = requests.findIndex(r => r.party <= TYPE[vehicle.type].cap);
-    if (requestIndex < 0) continue;
-    const request = requests.splice(requestIndex, 1)[0];
-    const pickup = findRoute(vehicle.node, request.origin);
-    const ride = findRoute(request.origin, request.destination);
-    if (!pickup || !ride) { requests.unshift(request); continue; }
-    vehicle.request = request;
-    vehicle.tripStart = vehicle.distance;
-    vehicle.tripPath = [[vehicle.x, vehicle.y]];
-    vehicle.state = 'pickup';
-    vehicle.route = pickup.nodes.slice(1).concat(ride.nodes.slice(1));
-    vehicle.links = pickup.links.concat(ride.links);
-    vehicle.pickupRemaining = pickup.nodes.length - 1;
-    if (vehicle.pickupRemaining === 0) beginRide(vehicle);
+  const idle = vehicles.filter(v => v.state === 'idle');
+  while (idle.length && requests.length) {
+    const request = requests[0];
+    if (!tryPool(request)) {
+      const vehicle = idle.shift();
+      const plan = planStops(vehicle, tripStops(request));
+      if (!plan) break;
+      assignTrip(vehicle, request, plan);
+    }
+    requests.shift();
   }
-  for (const vehicle of vehicles) {
-    if (vehicle.state === 'idle' && !vehicle.request) returnToHub(vehicle);
+  // Bound work under sustained overload and rotate through the whole queue.
+  if (requests.length && simTime >= nextPoolCheck) {
+    nextPoolCheck = simTime + 10;
+    const checks = Math.min(6, requests.length);
+    for (let i = 0; i < checks; i++) {
+      poolCursor %= requests.length;
+      if (tryPool(requests[poolCursor])) requests.splice(poolCursor, 1);
+      else poolCursor++;
+    }
   }
+  for (const vehicle of idle) returnToHub(vehicle);
 }
 
 function arriveAtNext(vehicle) {
   vehicle.node = vehicle.route.shift();
-  if (vehicle.request) vehicle.tripPath.push(data.nodes[vehicle.node]);
+  for (const request of vehicle.trips) request.tripPath.push(data.nodes[vehicle.node]);
   vehicle.links.shift();
   vehicle.x = data.nodes[vehicle.node][0]; vehicle.y = data.nodes[vehicle.node][1];
   vehicle.segmentDistance = 0; vehicle.edgeIndex = -1;
-  if (vehicle.state === 'pickup' && vehicle.pickupRemaining > 0) {
-    vehicle.pickupRemaining--;
-    if (vehicle.pickupRemaining === 0) beginRide(vehicle);
-  }
-  if (vehicle.route.length) return;
-  if (vehicle.state === 'riding') {
-    completed++; rideTotal += simTime - vehicle.request.pickup;
-    const place = vehicle.request.destinationName;
-    if (completed % 5 === 0) logActivity(`${TYPE[vehicle.type].name} ${vehicle.id} arrived at ${place}`);
-    vehicle.request = null; vehicle.tripPath = null; vehicle.onboard = 0; vehicle.state = 'idle';
-  } else if (vehicle.state === 'returning') {
-    vehicle.state = 'idle';
-  }
+  for (const stop of vehicle.stops) stop.steps--;
+  if (vehicle.stops[0]?.steps === 0) serveStops(vehicle);
+  if (!vehicle.route.length) vehicle.state = 'idle';
 }
 
 function sampleQueue(force = false) {
@@ -389,7 +476,12 @@ function arriveHumanNext(human) {
 
 function recoverRoadAgent(agent, isHuman) {
   releaseIntersection(agent);
-  if (agent.request) agent.tripPath.push([agent.x, agent.y]);
+  if (!isHuman && agent.stops.length) {
+    const plan = planStops(agent, agent.stops, false);
+    if (plan) Object.assign(agent, plan);
+    agent.recoveryUntil = simTime + 15; agent.stuckTime = 0; recoveredVehicles++;
+    return;
+  }
   // Keep the errand stop and exit leg intact when an inbound driver gets stuck.
   const goal = agent.state === 'toErrand' ? agent.route[agent.errandRemaining - 1] : agent.route.at(-1);
   if (goal !== undefined) {
@@ -401,14 +493,6 @@ function recoverRoadAgent(agent, isHuman) {
         agent.errandRemaining = route.links.length;
       } else {
         agent.route = route.nodes.slice(1); agent.links = route.links;
-      }
-      if (!isHuman && agent.state === 'pickup') {
-        const pickup = findRoute(agent.node, agent.request.origin, false);
-        const ride = findRoute(agent.request.origin, agent.request.destination, false);
-        if (pickup && ride) {
-          agent.route = pickup.nodes.slice(1).concat(ride.nodes.slice(1));
-          agent.links = pickup.links.concat(ride.links); agent.pickupRemaining = pickup.nodes.length - 1;
-        }
       }
     }
   }
@@ -763,10 +847,15 @@ function drawHumanDrivers(zoomRatio) {
 let selectedTrip = null;
 const tripRows = new Map();
 
-function tripProgress(vehicle) {
-  const traveled = vehicle.distance - vehicle.tripStart;
+function tripRoute(vehicle, request) {
+  const drop = vehicle.stops.find(s => s.request === request && !s.pickup);
+  return vehicle.route.slice(0, drop.steps);
+}
+
+function tripProgress(vehicle, request) {
+  const traveled = vehicle.distance - request.tripStart;
   let remaining = 0, x = vehicle.x, y = vehicle.y;
-  for (const node of vehicle.route) {
+  for (const node of tripRoute(vehicle, request)) {
     const [nx, ny] = data.nodes[node];
     remaining += Math.hypot(nx - x, ny - y);
     x = nx; y = ny;
@@ -775,9 +864,9 @@ function tripProgress(vehicle) {
 }
 
 function tripPoints() {
-  const { vehicle, preview } = selectedTrip;
+  const { vehicle, preview, request } = selectedTrip;
   if (!vehicle) return preview;
-  return [...vehicle.tripPath, [vehicle.x, vehicle.y], ...vehicle.route.map(node => data.nodes[node])];
+  return [...request.tripPath, [vehicle.x, vehicle.y], ...tripRoute(vehicle, request).map(node => data.nodes[node])];
 }
 
 function showTrip(request, vehicle) {
@@ -795,9 +884,9 @@ function showTrip(request, vehicle) {
 
 function drawTrip() {
   const { request, vehicle } = selectedTrip;
-  if (vehicle && vehicle.request !== request) return;
+  if (vehicle && !vehicle.trips.includes(request)) return;
   const points = tripPoints().map(p => worldToScreen(...p));
-  const split = vehicle ? vehicle.tripPath.length : 0;
+  const split = vehicle ? request.tripPath.length : 0;
   ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   function line(path, color, width, dash = []) {
     ctx.beginPath(); ctx.moveTo(...path[0]);
@@ -817,12 +906,12 @@ function drawTrip() {
 
 function updateTrips() {
   if ($('trip-panel').hidden) return;
-  const active = vehicles.filter(v => v.request);
-  $('active-total').textContent = active.length;
+  const active = vehicles.filter(v => v.trips.length);
+  $('active-total').textContent = active.reduce((n, v) => n + v.trips.length, 0);
   $('queued-total').textContent = requests.length;
   if (selectedTrip) {
     const { request, vehicle } = selectedTrip;
-    const assigned = active.find(v => v.request === request);
+    const assigned = active.find(v => v.trips.includes(request));
     if (!assigned && !requests.includes(request)) selectedTrip = null;
     else if (assigned !== vehicle) showTrip(request, assigned);
   }
@@ -837,7 +926,7 @@ function updateTrips() {
       button.children[2].textContent = `→ ${request.destinationName}`;
       button.title = `${request.originName} → ${request.destinationName}`;
       button.onclick = () => {
-        const assigned = vehicles.find(v => v.request === request);
+        const assigned = vehicles.find(v => v.trips.includes(request));
         if (selectedTrip?.request === request) selectedTrip = null;
         else if (assigned || requests.includes(request)) showTrip(request, assigned);
         updateTrips();
@@ -849,19 +938,19 @@ function updateTrips() {
     if (button.parentNode !== list) list.append(button);
     const selected = selectedTrip?.request === request;
     if (button.ariaPressed !== String(selected)) button.setAttribute('aria-pressed', selected);
-    if (!vehicle && button.dataset.phase === 'Queued') return;
-    const phase = vehicle ? `${TYPE[vehicle.type].name} ${vehicle.id} · ${vehicle.state === 'pickup' ? 'To pickup' : 'On board'}` : 'Queued';
+    const pooled = vehicle && (request.shared || vehicle.trips.length > 1);
+    const phase = vehicle ? `${TYPE[vehicle.type].name} ${vehicle.id}${pooled ? ' · Shared' : ''} · ${request.pickup === null ? 'To pickup' : 'On board'}` : 'Queued';
     if (button.dataset.phase !== phase) {
       button.dataset.phase = phase;
       button.firstChild.firstChild.textContent = phase;
     }
-    const progress = vehicle ? `${tripProgress(vehicle)}%` : '0%';
+    const progress = vehicle ? `${tripProgress(vehicle, request)}%` : '0%';
     if (button.firstChild.lastChild.textContent !== progress) {
       button.firstChild.lastChild.textContent = progress;
       button.style.setProperty('--progress', progress);
     }
   }
-  for (const vehicle of active) { live.add(vehicle.request); row(vehicle.request, vehicle); }
+  for (const vehicle of active) for (const request of vehicle.trips) { live.add(request); row(request, vehicle); }
   for (const request of requests) row(request);
   for (const [request, button] of tripRows) {
     if (!live.has(request)) { button.remove(); tripRows.delete(request); }
@@ -887,7 +976,7 @@ function drawVehicles(zoomRatio) {
     ctx.restore();
   }
   const current = selectedTrip?.vehicle;
-  if (current && current.request === selectedTrip.request) {
+  if (current && current.trips.includes(selectedTrip.request)) {
     const [x, y] = worldToScreen(...lanePosition(current));
     ctx.save(); ctx.beginPath(); ctx.arc(x, y, 10, 0, 2 * Math.PI);
     ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
@@ -974,7 +1063,10 @@ function updateUI() {
   $('queue-current').textContent = requests.length;
   $('queue-peak').textContent = maxQueued;
   $('avg-ride').textContent = completed ? (rideTotal / completed / 60).toFixed(1) : '—';
-  const picked = vehicles.filter(v => v.request && v.request.pickup !== null).length + completed;
+  const onboardTrips = vehicles.map(v => v.trips.filter(r => r.pickup !== null).length);
+  $('pooled-now').textContent = onboardTrips.filter(n => n > 1).length;
+  $('pooled-total').textContent = sharedCompleted;
+  const picked = onboardTrips.reduce((sum, count) => sum + count, completed);
   $('avg-wait').textContent = picked ? (waitTotal / picked / 60).toFixed(1) : '—';
   const activePressure = pressure.reduce((a, b) => a + b, 0);
   const ratio = activePressure / Math.max(1, vehicles.length + humans.length);
@@ -987,7 +1079,8 @@ function updateUI() {
     else {
       const type = TYPE[v.type];
       $('vehicle-name').textContent = `${type.name} ${String(v.id).padStart(2, '0')}`;
-      const destination = v.request ? (v.state === 'pickup' ? v.request.originName : v.request.destinationName) : 'Available';
+      const next = v.stops[0];
+      const destination = next ? (next.pickup ? `Pickup: ${next.request.originName}` : `Drop-off: ${next.request.destinationName}`) : 'Available';
       $('vehicle-detail').textContent = `${v.yielding ? 'FOLLOWING LANE TRAFFIC · ' : ''}${v.state.toUpperCase()} · ${v.onboard}/${type.cap} riders · ${destination} · ${(v.distance / 1000).toFixed(1)} km`;
       $('follow-vehicle').textContent = following ? 'Stop following' : 'Follow vehicle';
     }
@@ -1077,13 +1170,15 @@ function bindEvents() {
         vehicles = vehicles.filter(vehicle => !removeIds.has(vehicle.id));
         for (const vehicle of removed) {
           releaseIntersection(vehicle);
-          const request = vehicle.request;
-          if (!request) continue;
-          if (request.pickup !== null) {
-            waitTotal -= request.pickup - request.created;
-            request.pickup = null;
+          for (const request of vehicle.trips) {
+            if (request.pickup !== null) {
+              waitTotal -= request.pickup - request.created;
+              request.pickup = null;
+            }
+            request.shared = false;
+            request.tripPath = null;
+            requests.push(request);
           }
-          requests.push(request);
         }
       }
       fleetCounts[type] = next;
@@ -1094,6 +1189,9 @@ function bindEvents() {
       logActivity(`${TYPE[type].name} fleet adjusted to ${next}; ${vehicles.length} vehicles total`);
       updateUI();
     });
+  });
+  $('sedan-share').addEventListener('input', e => {
+    sedanShare = Number(e.target.value); $('sedan-share-output').value = `${sedanShare}%`;
   });
   $('demand').addEventListener('input', e => { demand = Number(e.target.value); $('demand-output').value = `${demand} trips/h`; });
   $('human-rate').addEventListener('input', e => { humanRate = Number(e.target.value); $('human-rate-output').value = `${humanRate} cars/h`; });

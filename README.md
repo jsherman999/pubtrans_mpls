@@ -44,6 +44,16 @@ A running graph beneath the map shows queued requests over the last 30 simulated
 
 The simulation includes sedans, shuttles, and buses with different capacities; pickup and drop-off states; queued requests; distance- and speed-based movement; and live wait, ride, completion, and pressure metrics. Sedan, shuttle, and bus counts adjust independently from 0–60 each, with live per-type and total counts in the fleet legend. Controls also adjust demand, playback speed, pause/resume, and reset. Fleet reductions return affected requests to the queue. Empty vehicles without a compatible dispatch automatically route to the **Central Transit Hub at Nicollet & 7th** and wait there; newly added vehicles also enter service from the hub. Every vehicle has a persistent numeric ID. Activity events identify the vehicle type and ID, including pickup party size and intended destination and arrival events.
 
+### Ride sharing and scheduling
+
+Each request represents a party of 1–4 people traveling together. **Willing to share a sedan** sets the probability that a new party opts in (0–100%, initially 50%). It does not set a target occupancy or change existing requests. Reset the day to regenerate the initial requests. Every party in a pooled sedan must have opted in. Shuttles always accept pooling; buses serve one party at a time.
+
+Dispatch considers the oldest request first when idle vehicles are available. It tries a compatible shared ride before assigning the first idle vehicle. When all vehicles are busy, it checks a rotating batch of up to six queued requests every 10 simulated seconds. A returning vehicle becomes available at the hub. This is a heuristic, not a fleet-wide optimizer.
+
+- Matching reserves seats for all assigned parties, including pending pickups (4 sedan seats, 8 shuttle seats). The new pickup and drop-off must be within 350 m and 600 m of remaining route nodes, respectively, in that order.
+- The dispatcher checks up to three nearby candidates using directed shortest paths. It keeps the current edge and existing stop order. The parties must overlap on board. At assignment, the new passenger leg must be at most 135% of its direct shortest distance. Existing trips have a cumulative allowance of 25% of their original dispatch-to-drop-off distance, capped at 600 m extra. These are distance checks, not arrival-time guarantees.
+- **Active trips** shows separate rows, progress and destinations for each party. A shared assignment is marked **Shared**. The live sharing counters count actual overlap: vehicles currently carrying multiple parties and completed requests that rode with another party for part of the journey. A party of four riding alone is not a shared trip.
+
 ### Signals, human drivers, and avoidance
 
 Directed one-way streets constrain fleet and human routes. Timed synthetic signals at 686 selected intersections create red-light stops. Human drivers enter from the area boundary, route to a shop or workplace, dwell for an errand, and leave through a boundary exit. Their entry rate defaults to **20 cars/hour** and adjusts up to **200 cars/hour**. Human cars are orange on the map and contribute to traffic pressure.
@@ -79,6 +89,8 @@ python3 tests/validate_data.py
 The importer downloads the OSM-derived compact extracts listed in `CREDITS.md`, clips them to `44.962,-93.287,44.997,-93.213`, projects coordinates to meters, constructs the largest strongly connected road component, and snaps destinations. Existing local extracts can be supplied with `--roads` and `--buildings`.
 
 The standard-library test suite checks schema and counts, edge references, destination reachability in both directions, demand-building connectivity and land-use coverage, high-volume dorm weighting, and a sensible West Bank–Northrop route.
+
+Optional browser checks for pooling require Node.js, Playwright and Google Chrome. With the local server running on port 8000, run `npm install --no-save --no-package-lock playwright` and `node tests/sharing.cjs`. Pass a site URL as an argument to test a deployment instead.
 
 ## Implementation
 
