@@ -228,7 +228,16 @@ function bindSurgeDialog() {
     const total = count.valueAsNumber;
     for (let i = 0; i < total; i++) createRequest(origin);
     dialog.close();
-    sampleQueue(true); updateUI(); drawQueueChart();
+    // The nearest street may be outside the viewport at high zoom.
+    const [x, y] = worldToScreen(...data.nodes[origin.node]);
+    if (x < 24 || x > camera.width - 24 || y < 64 || y > camera.height - 48) {
+      [camera.x, camera.y] = data.nodes[origin.node];
+      following = false;
+      setActiveView(null);
+    }
+    layers.requests = true;
+    document.querySelector('[data-layer="requests"]').checked = true;
+    sampleQueue(true); updateUI(); drawQueueChart(); renderMap();
     const message = `${origin.name}: ${total} ${total === 1 ? 'ride' : 'rides'} queued`;
     logActivity(message); notify(message);
   });
@@ -836,9 +845,14 @@ function drawRequests(zoomRatio) {
 }
 function drawSurges() {
   const counts = new Map();
-  for (const r of requests) {
-    if (r.originKind === 'surge') counts.set(r.origin, (counts.get(r.origin) || 0) + 1);
+  // Dispatch moves a request from the queue to vehicle.trips. The party
+  // is still at the pickup point until serveStops records its boarding time.
+  function countWaiting(request) {
+    if (request.originKind !== 'surge' || request.pickup !== null) return;
+    counts.set(request.origin, (counts.get(request.origin) || 0) + 1);
   }
+  for (const request of requests) countWaiting(request);
+  for (const vehicle of vehicles) for (const request of vehicle.trips) countWaiting(request);
   ctx.save();
   ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const [node, count] of counts) {

@@ -38,7 +38,7 @@ Track deployment under [Actions](https://github.com/jsherman999/pubtrans_mpls/ac
 
 ### Simulate and monitor the queue
 
-**Simulate a surge:** Right-click or long-press anywhere on the map, enter 1–1,000 rides and select **Queue rides**. With keyboard focus on the map, Shift+F10 targets the center. The pickup snaps to the nearest street node. An amber count shows surge requests still waiting there. Pause before adding a surge to inspect every request in **Active trips** before dispatch.
+**Simulate a surge:** Right-click or long-press anywhere on the map, enter 1–1,000 rides and select **Queue rides**. With keyboard focus on the map, Shift+F10 targets the center. The pickup snaps to the nearest street node. The amber circle counts surge parties still waiting there, including those with a vehicle on the way. It drops by one per party as they board and disappears after the last pickup. The queue graph counts only unassigned requests. Pause before adding a surge to inspect every request in **Active trips** before dispatch.
 
 Background demand continues at the configured rate. Surge rides use the same destination weights, party sizes, sharing preferences and queue as automatic requests. Vehicles use Dijkstra routing over the directed graph; congestion-aware routing adds live vehicle pressure to edge costs and can be disabled for free-flow routes.
 

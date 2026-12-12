@@ -71,6 +71,38 @@ async function main() {
       const slider = $('shuttle-fleet'); slider.value = 0; slider.dispatchEvent(new Event('change'));
       check(requests.length === 2 && requests.every(r => r.pickup === null), 'fleet reduction lost a party');
     });
+    // Read the numbers actually drawn by the surge overlay, independently
+    // of the queue and trip counters. Exercise dispatch and boarding separately.
+    for (const type of [0, 1]) {
+      await page.evaluate(type => {
+        fleetCounts = [0, 0, 0]; fleetCounts[type] = 1;
+        resetSimulation(); fitMap();
+      }, type);
+      await page.locator('#map').click({ button: 'right', position: { x: 180, y: 160 } });
+      await page.fill('#surge-count', '2');
+      await page.click('#surge-form [type=submit]');
+      await page.evaluate(() => {
+        function expectBadge(expected) {
+          const labels = [], original = ctx.fillText;
+          ctx.fillText = value => labels.push(Number(value));
+          try { drawSurges(); } finally { ctx.fillText = original; }
+          if (labels.join() !== expected) throw Error(`Expected badge '${expected}', got '${labels}'`);
+        }
+        const [first, second] = requests;
+        first.party = 4; second.party = 1;
+        // Keep the sedan exclusive; pool the two parties in the shuttle.
+        first.destination = second.destination = data.places.find(p => p.name === 'Coffman Memorial Union').node;
+        expectBadge('2');
+        dispatchRequests();
+        const v = vehicles[0];
+        if (v.trips.length !== (v.type === 0 ? 1 : 2)) throw Error('Unexpected surge dispatch');
+        expectBadge('2');
+        while (first.pickup === null && v.route.length) arriveAtNext(v);
+        if (first.pickup !== 0) throw Error('Missing pickup at simulation time zero');
+        expectBadge(v.type === 0 ? '1' : '');
+        resetSimulation(); expectBadge('');
+      });
+    }
     assert.deepEqual(errors, []);
     console.log('Ride-sharing browser checks passed');
   } finally { await browser.close(); }
