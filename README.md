@@ -31,6 +31,7 @@ Track deployment under [Actions](https://github.com/jsherman999/pubtrans_mpls/ac
 - Drag to pan; use the mouse wheel, pinch, or **+/−** controls to zoom continuously.
 - Saved views jump to the entire area, Downtown, West Bank, or East Bank. **Fit** restores the startup extent.
 - Click a vehicle to inspect its state, occupancy, destination, and distance; optionally follow it.
+- Toggle **Active trips** above the map to replace fleet settings and metrics with active and queued requests. Progress measures distance from dispatch through pickup to drop-off. Select a row to fit the route: solid cyan is the traveled path, dashes show the remaining route, the amber circle marks pickup, and the green square marks drop-off. Queued trips show an amber preview until assigned. Select the row again to clear the route.
 - Keyboard users can focus the map and use arrow keys to pan, **+/−** to zoom, and **0** to fit.
 - Layer switches independently control roads, buildings, labels, water, and live traffic pressure.
 - Named building labels appear as you zoom in, with collision-aware placement. Residence halls such as Frontier Hall are prioritized; apartments, townhomes, shops, campus, and workplace labels appear at closer zoom levels.

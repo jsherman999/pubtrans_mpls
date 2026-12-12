@@ -6,3 +6,25 @@
 @media(max-width:900px){.topbar{height:60px;padding:0 12px}.top-metrics{gap:12px}.top-metrics>span:last-child{display:none}.workspace{height:auto;min-height:0;display:flex;flex-direction:column}.map-column{order:0;height:auto;min-height:0}.left-panel{order:2;border-right:0;border-top:1px solid var(--line)}.right-panel{order:1;border-left:0}.panel{overflow:visible}.left-panel,.right-panel{display:grid;grid-template-columns:1fr 1fr}.left-panel section,.right-panel section{min-width:0}.place-section{grid-row:span 2}.legend-section{align-self:start}.attribution{grid-column:1/-1}.activity-section{grid-column:1/-1}.mobile-nav{display:flex;position:sticky;top:0;z-index:10;background:#080d16f5;border-bottom:1px solid var(--line);padding:6px 10px;gap:5px;overflow-x:auto}.mobile-nav a{min-height:44px;display:flex;align-items:center;padding:6px 12px;text-decoration:none;color:var(--muted);font-size:12px;white-space:nowrap}.mobile-nav a:first-child{color:var(--cyan)}.map-toolbar{height:auto;min-height:55px;flex-wrap:wrap;padding:5px 8px}.map-shell{height:52dvh;min-height:360px;flex:none}.queue-monitor{height:146px;grid-template-columns:142px minmax(0,1fr);padding:10px 12px 8px}.queue-summary>strong{font-size:40px}.queue-chart-wrap canvas{height:100px}.map-statusbar{height:32px}.panel section{padding:18px 16px}}
 @media(max-width:600px){body{font-size:14px}.brand{font-size:12px;gap:6px}.brand svg{width:25px}.topbar{gap:8px}.top-metrics>span:first-child{display:none}.top-metrics{margin-left:auto}.top-metrics>span:nth-child(2){font-size:11px}.topbar .icon-button{width:44px;min-height:44px}.map-column{height:auto;min-height:0}.view-tabs{width:100%;order:1}.view-tabs button{flex:1;padding:5px 4px;font-size:10px;min-height:44px}.map-actions{position:absolute;top:72px;right:10px;z-index:3;background:#08101ddd;border:1px solid #22324c;border-radius:5px}.map-actions button{width:44px;min-height:44px;background:transparent;border:0}.map-actions span{display:none}.map-actions .fit-button{width:40px}.map-overlay{right:180px;font-size:8px}.map-overlay>span:last-child{display:none}.map-bottom{font-size:7px;letter-spacing:.06em}.left-panel,.right-panel{display:block}.map-statusbar{font-size:9px}.vehicle-card{width:200px}.route-field select{font-size:13px}.metric-grid strong{font-size:24px}.panel section{padding:18px}.toast{bottom:calc(18px + env(safe-area-inset-bottom));font-size:12px}.dialog-body{font-size:14px;padding-left:18px;padding-right:18px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+#toggle-trips{border-color:#29465b;color:var(--cyan)}
+#toggle-trips[aria-pressed=true]{background:var(--cyan);color:#06101a;font-weight:600}
+.right-panel.trips-open{display:block}
+.trips-open :is(#simulation-settings,.metrics-section,.activity-section){display:none}
+#trip-panel .section-heading{margin:18px 0 8px;font:12px var(--mono)}
+#active-total{color:var(--cyan)}
+#queued-total{color:#fbbf24}
+.trip-list{display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+.trip-list:empty::before{content:'No active trips';font-size:12px;color:var(--muted)}
+#queued-list:empty::before{content:'No trips waiting'}
+.trip-row{--accent:var(--cyan);position:relative;overflow:hidden;text-align:left;padding:9px 10px 13px;font-size:12px;background:#101929}
+#queued-list .trip-row{--accent:#fbbf24}
+.trip-list .trip-row[aria-pressed=true]{border-color:var(--accent);background:#182b3b}
+.trip-list .trip-row{background-image:linear-gradient(90deg,#22d3ee1a var(--progress,0%),transparent 0)}
+.trip-row strong{display:flex;justify-content:space-between;color:var(--accent);font:11px var(--mono);margin-bottom:5px}
+.trip-row span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.trip-row[aria-pressed=true] span{white-space:normal;overflow-wrap:anywhere}
+.trip-row::before,.trip-row::after{content:'';position:absolute;bottom:0;left:0;height:5px;width:100%;background:#293850}
+.trip-row::after{width:var(--progress,0%);background:var(--accent)}
+@media(min-width:901px) and (max-width:1230px){.map-toolbar{height:auto;flex-wrap:wrap;padding:5px 8px}.map-actions{margin-left:auto}.view-tabs button{padding:5px;font-size:11px}}
+@media(max-width:900px){#controls,#map-shell{scroll-margin-top:60px}.view-tabs button{padding-inline:4px}}
+@media(max-width:400px){.view-tabs{gap:0}.view-tabs button{padding-inline:2px;white-space:normal}}

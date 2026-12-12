@@ -192,6 +192,7 @@ function newVehicle(type) {
 }
 
 function resetSimulation() {
+  selectedTrip = null;
   nextVehicleId = 1;
   vehicles = fleetCounts.flatMap((count, type) => Array.from({ length: count }, () => newVehicle(type)));
   document.querySelectorAll('[data-fleet-type]').forEach(input => {
@@ -242,6 +243,8 @@ function dispatchRequests() {
     const ride = findRoute(request.origin, request.destination);
     if (!pickup || !ride) { requests.unshift(request); continue; }
     vehicle.request = request;
+    vehicle.tripStart = vehicle.distance;
+    vehicle.tripPath = [[vehicle.x, vehicle.y]];
     vehicle.state = 'pickup';
     vehicle.route = pickup.nodes.slice(1).concat(ride.nodes.slice(1));
     vehicle.links = pickup.links.concat(ride.links);
@@ -255,6 +258,7 @@ function dispatchRequests() {
 
 function arriveAtNext(vehicle) {
   vehicle.node = vehicle.route.shift();
+  if (vehicle.request) vehicle.tripPath.push(data.nodes[vehicle.node]);
   vehicle.links.shift();
   vehicle.x = data.nodes[vehicle.node][0]; vehicle.y = data.nodes[vehicle.node][1];
   vehicle.segmentDistance = 0; vehicle.edgeIndex = -1;
@@ -267,7 +271,7 @@ function arriveAtNext(vehicle) {
     completed++; rideTotal += simTime - vehicle.request.pickup;
     const place = vehicle.request.destinationName;
     if (completed % 5 === 0) logActivity(`${TYPE[vehicle.type].name} ${vehicle.id} arrived at ${place}`);
-    vehicle.request = null; vehicle.onboard = 0; vehicle.state = 'idle';
+    vehicle.request = null; vehicle.tripPath = null; vehicle.onboard = 0; vehicle.state = 'idle';
   } else if (vehicle.state === 'returning') {
     vehicle.state = 'idle';
   }
@@ -385,6 +389,7 @@ function arriveHumanNext(human) {
 
 function recoverRoadAgent(agent, isHuman) {
   releaseIntersection(agent);
+  if (agent.request) agent.tripPath.push([agent.x, agent.y]);
   // Keep the errand stop and exit leg intact when an inbound driver gets stuck.
   const goal = agent.state === 'toErrand' ? agent.route[agent.errandRemaining - 1] : agent.route.at(-1);
   if (goal !== undefined) {
@@ -605,6 +610,7 @@ function renderMap() {
   if (layers.labels && zoomRatio > 2.4) drawStreetLabels();
   if (layers.signals && zoomRatio > 2.1) drawTrafficSignals();
   if (layers.humans) drawHumanDrivers(zoomRatio);
+  if (selectedTrip) drawTrip();
   drawVehicles(zoomRatio);
   $('render-stats').textContent = `${visibleRoads.toLocaleString()} SEGMENTS · ${Math.round(camera.scale * 100) / 100} px/m`;
   updateScale();
@@ -754,6 +760,114 @@ function drawHumanDrivers(zoomRatio) {
     ctx.restore();
   }
 }
+let selectedTrip = null;
+const tripRows = new Map();
+
+function tripProgress(vehicle) {
+  const traveled = vehicle.distance - vehicle.tripStart;
+  let remaining = 0, x = vehicle.x, y = vehicle.y;
+  for (const node of vehicle.route) {
+    const [nx, ny] = data.nodes[node];
+    remaining += Math.hypot(nx - x, ny - y);
+    x = nx; y = ny;
+  }
+  return Math.floor(100 * traveled / (traveled + remaining || 1));
+}
+
+function tripPoints() {
+  const { vehicle, preview } = selectedTrip;
+  if (!vehicle) return preview;
+  return [...vehicle.tripPath, [vehicle.x, vehicle.y], ...vehicle.route.map(node => data.nodes[node])];
+}
+
+function showTrip(request, vehicle) {
+  const preview = vehicle ? null : findRoute(request.origin, request.destination)?.nodes.map(node => data.nodes[node]);
+  if (!vehicle && !preview) { selectedTrip = null; notify('No route available for this trip.'); return; }
+  selectedTrip = { request, vehicle, preview };
+  selectedVehicle = null; following = false; $('vehicle-card').hidden = true;
+  const points = tripPoints();
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  camera.x = (left + right) / 2; camera.y = (top + bottom) / 2;
+  camera.scale = Math.min(4, (camera.width - 100) / (right - left), (camera.height - 130) / (bottom - top));
+  setActiveView(null); updateZoomLabel();
+}
+
+function drawTrip() {
+  const { request, vehicle } = selectedTrip;
+  if (vehicle && vehicle.request !== request) return;
+  const points = tripPoints().map(p => worldToScreen(...p));
+  const split = vehicle ? vehicle.tripPath.length : 0;
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  function line(path, color, width, dash = []) {
+    ctx.beginPath(); ctx.moveTo(...path[0]);
+    for (let i = 1; i < path.length; i++) ctx.lineTo(...path[i]);
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.stroke();
+  }
+  line(points, '#050810cc', 7);
+  if (vehicle) line(points.slice(0, split + 1), '#22d3ee', 4);
+  line(points.slice(split), vehicle ? '#a5f3fc' : '#fbbf24', 3, [7, 6]);
+  ctx.setLineDash([]); ctx.lineWidth = 2; ctx.strokeStyle = '#080d16';
+  const [ox, oy] = worldToScreen(...data.nodes[request.origin]);
+  const [dx, dy] = points.at(-1);
+  ctx.fillStyle = '#fbbf24'; ctx.beginPath(); ctx.arc(ox, oy, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#34d399'; ctx.fillRect(dx - 6, dy - 6, 12, 12); ctx.strokeRect(dx - 6, dy - 6, 12, 12);
+  ctx.restore();
+}
+
+function updateTrips() {
+  if ($('trip-panel').hidden) return;
+  const active = vehicles.filter(v => v.request);
+  $('active-total').textContent = active.length;
+  $('queued-total').textContent = requests.length;
+  if (selectedTrip) {
+    const { request, vehicle } = selectedTrip;
+    const assigned = active.find(v => v.request === request);
+    if (!assigned && !requests.includes(request)) selectedTrip = null;
+    else if (assigned !== vehicle) showTrip(request, assigned);
+  }
+  const live = new Set(requests);
+  function row(request, vehicle) {
+    let button = tripRows.get(request);
+    if (!button) {
+      button = document.createElement('button');
+      button.className = 'trip-row';
+      button.innerHTML = '<strong><span></span><b></b></strong><span></span><span></span>';
+      button.children[1].textContent = request.originName;
+      button.children[2].textContent = `→ ${request.destinationName}`;
+      button.title = `${request.originName} → ${request.destinationName}`;
+      button.onclick = () => {
+        const assigned = vehicles.find(v => v.request === request);
+        if (selectedTrip?.request === request) selectedTrip = null;
+        else if (assigned || requests.includes(request)) showTrip(request, assigned);
+        updateTrips();
+        if (selectedTrip && matchMedia('(max-width:900px)').matches) $('map-shell').scrollIntoView();
+      };
+      tripRows.set(request, button);
+    }
+    const list = $(vehicle ? 'active-list' : 'queued-list');
+    if (button.parentNode !== list) list.append(button);
+    const selected = selectedTrip?.request === request;
+    if (button.ariaPressed !== String(selected)) button.setAttribute('aria-pressed', selected);
+    if (!vehicle && button.dataset.phase === 'Queued') return;
+    const phase = vehicle ? `${TYPE[vehicle.type].name} ${vehicle.id} · ${vehicle.state === 'pickup' ? 'To pickup' : 'On board'}` : 'Queued';
+    if (button.dataset.phase !== phase) {
+      button.dataset.phase = phase;
+      button.firstChild.firstChild.textContent = phase;
+    }
+    const progress = vehicle ? `${tripProgress(vehicle)}%` : '0%';
+    if (button.firstChild.lastChild.textContent !== progress) {
+      button.firstChild.lastChild.textContent = progress;
+      button.style.setProperty('--progress', progress);
+    }
+  }
+  for (const vehicle of active) { live.add(vehicle.request); row(vehicle.request, vehicle); }
+  for (const request of requests) row(request);
+  for (const [request, button] of tripRows) {
+    if (!live.has(request)) { button.remove(); tripRows.delete(request); }
+  }
+}
+
 function drawVehicles(zoomRatio) {
   for (const vehicle of vehicles) {
     const p = worldToScreen(...lanePosition(vehicle));
@@ -770,6 +884,13 @@ function drawVehicles(zoomRatio) {
     ctx.fillStyle = vehicle.state === 'idle' ? '#718198' : type.color;
     ctx.fillRect(-size / 2, -size * 0.32, size, size * 0.64);
     ctx.fillStyle = '#06101a'; ctx.fillRect(size * 0.1, -size * 0.22, size * 0.2, size * 0.44);
+    ctx.restore();
+  }
+  const current = selectedTrip?.vehicle;
+  if (current && current.request === selectedTrip.request) {
+    const [x, y] = worldToScreen(...lanePosition(current));
+    ctx.save(); ctx.beginPath(); ctx.arc(x, y, 10, 0, 2 * Math.PI);
+    ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
     ctx.restore();
   }
 }
@@ -832,6 +953,7 @@ function updatePressure() {
   for (const human of humans) if (human.edgeIndex >= 0) pressure[human.edgeIndex] += 1;
 }
 function updateUI() {
+  updateTrips();
   updatePressure();
   $('sim-time').textContent = formatTime(simTime);
   $('run-status').textContent = running ? 'LIVE' : 'PAUSED';
@@ -911,6 +1033,22 @@ function renderPlaceList(filter) {
 }
 
 function bindEvents() {
+  $('toggle-trips').addEventListener('click', () => {
+    const open = $('trip-panel').hidden;
+    $('trip-panel').hidden = !open;
+    $('toggle-trips').setAttribute('aria-pressed', open);
+    const panel = document.querySelector('.right-panel');
+    panel.classList.toggle('trips-open', open);
+    panel.scrollTop = 0;
+    document.querySelector('a[href="#controls"]').textContent = open ? 'Active trips' : 'Fleet & metrics';
+    selectedTrip = null;
+    if (open) updateTrips();
+    else {
+      tripRows.clear();
+      $('active-list').replaceChildren(); $('queued-list').replaceChildren();
+    }
+    if (open && matchMedia('(max-width:900px)').matches) $('controls').scrollIntoView();
+  });
   $('open-guide').addEventListener('click', () => $('guide').showModal());
   $('close-guide').addEventListener('click', () => $('guide').close());
   $('guide').addEventListener('click', e => { if (e.target === $('guide')) $('guide').close(); });
@@ -1018,7 +1156,7 @@ function selectVehicleAt(e) {
     const p = worldToScreen(vehicle.x, vehicle.y), distance = Math.hypot(p[0] - x, p[1] - y);
     if (distance < best) { closest = vehicle; best = distance; }
   }
-  if (closest) { selectedVehicle = closest.id; $('vehicle-card').hidden = false; updateUI(); }
+  if (closest) { selectedTrip = null; selectedVehicle = closest.id; $('vehicle-card').hidden = false; updateUI(); }
 }
 
 async function init() {

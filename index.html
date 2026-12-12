@@ -60,6 +60,7 @@
       <div class="map-toolbar">
         <div class="view-tabs" aria-label="Saved map views">
           <button data-view="all" class="active">Entire area</button><button data-view="downtown">Downtown</button><button data-view="west">West Bank</button><button data-view="east">East Bank</button>
+          <button id="toggle-trips" aria-pressed="false" aria-controls="trip-panel">Active trips</button>
         </div>
         <div class="map-actions"><button id="zoom-out" aria-label="Zoom out">−</button><span id="zoom-level">100%</span><button id="zoom-in" aria-label="Zoom in">+</button><button id="fit-map" class="fit-button">Fit</button></div>
       </div>
@@ -88,6 +89,14 @@
       <section id="controls">
         <div class="section-heading"><h2>Simulation</h2><span id="speed-readout">1×</span></div>
         <div class="playback-row"><button id="pause" class="pause-button">Pause</button><button id="reset">Reset day</button></div>
+        <div id="trip-panel" hidden>
+          <p class="control-help">Select a trip to see its route. Solid lines show distance traveled, dashed lines show the route ahead.</p>
+          <div class="section-heading"><h2>Active trips</h2><b id="active-total"></b></div>
+          <div id="active-list" class="trip-list"></div>
+          <div class="section-heading"><h2>Queued trips</h2><b id="queued-total"></b></div>
+          <div id="queued-list" class="trip-list"></div>
+        </div>
+        <div id="simulation-settings">
         <label class="range-label" for="speed">Playback speed <output id="speed-output">1×</output></label>
         <input id="speed" type="range" min="0" max="2" step="1" value="0">
         <div class="range-ticks"><span>1×</span><span>4×</span><span>12×</span></div>
@@ -105,6 +114,7 @@
         <div class="range-ticks"><span>20/h</span><span>110/h</span><span>200/h</span></div>
         <p id="human-help" class="control-help">Human cars enter on errands and leave. All vehicles follow within directed lanes, negotiate intersections, and recover if stuck.</p>
         <label class="toggle-row"><input id="congestion-routing" type="checkbox" checked><span>Congestion-aware routing</span></label>
+        </div>
       </section>
 
       <section class="metrics-section">
