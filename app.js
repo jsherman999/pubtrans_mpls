@@ -199,7 +199,7 @@ function resetSimulation() {
     input.value = value; $(input.id + '-output').value = value;
   });
   requests = []; queueHistory = []; maxQueued = 0; lastQueueSample = -5;
-  pressure = new Float32Array(edgeLookup.length);
+  pressure.fill(0);
   simTime = 0; completed = 0; rideTotal = 0; waitTotal = 0;
   humans = []; humanAccumulator = 0; nextHumanId = 1; fleetYieldCount = 0; humanExits = 0;
   intersectionReservations = new Map(); recoveredVehicles = 0;
@@ -385,11 +385,18 @@ function arriveHumanNext(human) {
 
 function recoverRoadAgent(agent, isHuman) {
   releaseIntersection(agent);
-  const goal = agent.route[agent.route.length - 1];
+  // Keep the errand stop and exit leg intact when an inbound driver gets stuck.
+  const goal = agent.state === 'toErrand' ? agent.route[agent.errandRemaining - 1] : agent.route.at(-1);
   if (goal !== undefined) {
     const route = findRoute(agent.node, goal, false);
     if (route && route.links.length) {
-      agent.route = route.nodes.slice(1); agent.links = route.links;
+      if (agent.state === 'toErrand') {
+        agent.route = route.nodes.slice(1).concat(agent.route.slice(agent.errandRemaining));
+        agent.links = route.links.concat(agent.links.slice(agent.errandRemaining));
+        agent.errandRemaining = route.links.length;
+      } else {
+        agent.route = route.nodes.slice(1); agent.links = route.links;
+      }
       if (!isHuman && agent.state === 'pickup') {
         const pickup = findRoute(agent.node, agent.request.origin, false);
         const ride = findRoute(agent.request.origin, agent.request.destination, false);
@@ -409,17 +416,22 @@ function advanceRoadAgent(agent, dt, isHuman = false) {
     const held = data.nodes[agent.reservedNode];
     if (Math.hypot(agent.x - held[0], agent.y - held[1]) > 16) releaseIntersection(agent);
   }
-  const next = data.nodes[agent.route[0]];
-  const remaining = Math.hypot(next[0] - agent.x, next[1] - agent.y);
+  const next = agent.route[0];
+  const [x, y] = data.nodes[next];
+  const remaining = Math.hypot(x - agent.x, y - agent.y);
+  const red = signalIsRed(agent, next, remaining);
   let rightOfWayFactor = 1;
-  if (signalNodes.has(next) && remaining < 14 && (agent.recoveryUntil || 0) <= simTime) {
+  if (red) {
+    if (agent.reservedNode === next) releaseIntersection(agent);
+    rightOfWayFactor = 0;
+  } else if (signalNodes.has(next) && remaining <= 7 && (agent.recoveryUntil || 0) <= simTime) {
+    if (agent.reservedNode !== next) releaseIntersection(agent);
     const holder = intersectionReservations.get(next);
     if (!holder || holder === agentKey(agent)) { intersectionReservations.set(next, agentKey(agent)); agent.reservedNode = next; }
     else rightOfWayFactor = 0;
   }
-  const signalFactor = signalIsRed(agent, next, remaining) ? 0 : 1;
   const avoidFactor = avoidanceFactor(agent, isHuman);
-  let travel = dt * agent.links[0][2] / 3.6 * (isHuman ? 0.82 : 1) * signalFactor * avoidFactor * rightOfWayFactor;
+  let travel = dt * agent.links[0][2] / 3.6 * (isHuman ? 0.82 : 1) * avoidFactor * rightOfWayFactor;
   if (travel < 0.005) agent.stuckTime = (agent.stuckTime || 0) + dt;
   else agent.stuckTime = 0;
   if (agent.stuckTime > (isHuman ? 35 : 28)) recoverRoadAgent(agent, isHuman);
@@ -428,13 +440,11 @@ function advanceRoadAgent(agent, dt, isHuman = false) {
     const target = data.nodes[agent.route[0]];
     const dx = target[0] - agent.x, dy = target[1] - agent.y;
     const left = Math.hypot(dx, dy);
-    if (left < 0.01) {
-      if (isHuman) arriveHumanNext(agent); else arriveAtNext(agent);
-      continue;
-    }
     if (travel >= left) {
       agent.distance += left; travel -= left;
       if (isHuman) arriveHumanNext(agent); else arriveAtNext(agent);
+      if (agent.state === 'errand' || !agent.route.length) { releaseIntersection(agent); break; }
+      if (signalNodes.has(agent.route[0])) break;
     } else {
       agent.x += dx / left * travel; agent.y += dy / left * travel;
       agent.distance += travel; agent.edgeIndex = agent.links[0][5]; travel = 0;
@@ -818,8 +828,8 @@ function drawQueueChart() {
 
 function updatePressure() {
   pressure.fill(0);
-  for (const vehicle of vehicles) if (vehicle.edgeIndex >= 0) pressure[vehicle.edgeIndex[5]] += 1;
-  for (const human of humans) if (human.edgeIndex >= 0) pressure[human.edgeIndex[5]] += 1;
+  for (const vehicle of vehicles) if (vehicle.edgeIndex >= 0) pressure[vehicle.edgeIndex] += 1;
+  for (const human of humans) if (human.edgeIndex >= 0) pressure[human.edgeIndex] += 1;
 }
 function updateUI() {
   updatePressure();
@@ -844,8 +854,8 @@ function updateUI() {
   $('avg-ride').textContent = completed ? (rideTotal / completed / 60).toFixed(1) : '—';
   const picked = vehicles.filter(v => v.request && v.request.pickup !== null).length + completed;
   $('avg-wait').textContent = picked ? (waitTotal / picked / 60).toFixed(1) : '—';
-  const activePressure = Array.from(pressure).reduce((a, b) => a + b, 0);
-  const ratio = vehicles.length ? activePressure / vehicles.length : 0;
+  const activePressure = pressure.reduce((a, b) => a + b, 0);
+  const ratio = activePressure / Math.max(1, vehicles.length + humans.length);
   $('pressure-value').textContent = ratio.toFixed(2);
   $('pressure-bar').style.width = `${Math.min(100, ratio * 100)}%`;
   $('pressure-bar').style.background = ratio > 0.5 ? '#f87171' : ratio > 0.25 ? '#fbbf24' : '#22d3ee';
@@ -927,7 +937,16 @@ function bindEvents() {
         const removeIds = new Set(current.slice(next).map(vehicle => vehicle.id));
         const removed = vehicles.filter(vehicle => removeIds.has(vehicle.id));
         vehicles = vehicles.filter(vehicle => !removeIds.has(vehicle.id));
-        for (const vehicle of removed) if (vehicle.request) requests.push(vehicle.request);
+        for (const vehicle of removed) {
+          releaseIntersection(vehicle);
+          const request = vehicle.request;
+          if (!request) continue;
+          if (request.pickup !== null) {
+            waitTotal -= request.pickup - request.created;
+            request.pickup = null;
+          }
+          requests.push(request);
+        }
       }
       fleetCounts[type] = next;
       if (selectedVehicle && !vehicles.some(vehicle => vehicle.id === selectedVehicle)) {
@@ -943,7 +962,11 @@ function bindEvents() {
   $('congestion-routing').addEventListener('change', e => { congestionRouting = e.target.checked; });
   $('clear-log').addEventListener('click', () => $('activity-log').replaceChildren());
   $('close-vehicle').addEventListener('click', () => { selectedVehicle = null; following = false; $('vehicle-card').hidden = true; });
-  $('follow-vehicle').addEventListener('click', () => { following = !following; if (following) camera.scale = Math.max(camera.scale, camera.fit * 3); updateUI(); });
+  $('follow-vehicle').addEventListener('click', () => {
+    following = !following;
+    if (following) { camera.scale = Math.max(camera.scale, camera.fit * 3); updateZoomLabel(); }
+    updateUI();
+  });
 
   canvas.addEventListener('wheel', e => {
     e.preventDefault(); const rect = canvas.getBoundingClientRect();
@@ -999,7 +1022,8 @@ function selectVehicleAt(e) {
 }
 
 async function init() {
-  bindEvents(); resizeCanvas(); resizeQueueChart(); requestAnimationFrame(frame);
+  document.querySelector('.workspace').inert = true;
+  bindEvents(); resizeCanvas(); resizeQueueChart();
   try {
     const response = await fetch('data/minneapolis.json');
     if (!response.ok) throw new Error(`Dataset HTTP ${response.status}`);
@@ -1014,7 +1038,8 @@ async function init() {
         edgeLookup.push(reverse); adjacency[e[1]].push(edgeLookup.length - 1);
       }
     });
-    pressure = new Float32Array(edgeLookup.length);
+    // Reverse lanes use the base edge ID plus the full edge count, even on mixed one-way networks.
+    pressure = new Float32Array(data.edges.length * 2);
     $('network-size').textContent = `${(data.stats.networkKilometers).toFixed(0)} km`;
     $('road-count').textContent = data.edges.length.toLocaleString();
     $('building-count').textContent = data.buildings.length.toLocaleString();
@@ -1022,6 +1047,8 @@ async function init() {
     $('demand-site-total').textContent = data.demandPlaces.length;
     populatePlaces(); prepareBuildingLabels(); prepareTrafficModel(); fitMap(); resetSimulation();
     $('map-empty').hidden = true;
+    document.querySelector('.workspace').inert = false;
+    requestAnimationFrame(frame);
     logActivity(`${data.stats.networkKilometers.toFixed(0)} km directed street network loaded`);
   } catch (error) {
     console.error(error);

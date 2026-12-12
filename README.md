@@ -1,5 +1,7 @@
 # PubTrans Minneapolis
 
+[Open the live simulation](https://jsherman999.github.io/pubtrans_mpls/)
+
 A browser-only, street-network transit simulation covering downtown Minneapolis and the University of Minnesota's West and East Bank campuses. It follows the dependency-free Canvas and shortest-path approach of `pubtrans_15_minute_city`, replacing the fictional block grid with a frozen geographic street graph.
 
 ## Run the application
@@ -15,7 +17,13 @@ No installation, build step, account, API key, runtime map tiles, backend, or ge
 
 ### Publish with GitHub Pages
 
-The repository root is already a complete static site. Push or upload `index.html`, `styles.css`, `app.js`, `data/`, and the documentation files to the default branch. In the GitHub repository, open **Settings → Pages**, choose **Deploy from a branch**, select **main** and **/(root)**, then save. GitHub will build the Pages site and show its public URL; no build command or backend configuration is needed.
+GitHub Pages serves the root of `gh-pages`. To publish a tested local `main` to both branches, run:
+
+```sh
+git push origin main main:gh-pages
+```
+
+Track deployment under [Actions](https://github.com/jsherman999/pubtrans_mpls/actions). The Pages build reads `_config.yml` to omit the transfer archives and offline tools.
 
 ### Explore the map
 
