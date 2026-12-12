@@ -1,6 +1,6 @@
 # Light rail and station transfers — plan for review
 
-**Status: proposal only · 12 December 2026.** No simulator or deployment changes. The rail geography and example times below come from Metro Transit. Demand, walking times, train capacity and fleet parking allocations are proposed simulation settings, not measured ridership or operating policy.
+**Design and research · 12 December 2026.** See the [README](README.md#light-rail-experiments) for the implemented controls and `scripts/prepare_rail.py` for final curb and parking selections. The rail geography and example times below come from Metro Transit. Demand, walking times, train capacity and fleet parking allocations are simulation settings, not measured ridership or operating policy.
 
 ## What a rider would experience
 

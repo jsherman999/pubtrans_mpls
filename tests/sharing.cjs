@@ -11,6 +11,10 @@ async function main() {
     await page.goto(process.argv[2] || 'http://localhost:8000/');
     await page.waitForSelector('#map-empty', { state: 'hidden' });
     await page.click('#pause');
+    // Isolate road dispatch: inbound trains generate unrelated pickup batches.
+    await page.click('#rail-mode');
+    await page.uncheck('#rail-enabled');
+    await page.click('#fleet-mode');
     for (const key of ['Home', 'End']) {
       await page.locator('#sedan-share').press(key);
       const willing = await page.evaluate(() => createRequest().willing);

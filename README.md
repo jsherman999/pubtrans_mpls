@@ -2,7 +2,7 @@
 
 [Open the live simulation](https://jsherman999.github.io/pubtrans_mpls/)
 
-A browser-only, street-network transit simulation covering downtown Minneapolis and the University of Minnesota's West and East Bank campuses. It follows the dependency-free Canvas and shortest-path approach of `pubtrans_15_minute_city`, replacing the fictional block grid with a frozen geographic street graph.
+A browser-only simulation of the Blue and Green light rail lines, connecting fleets and private drivers in downtown Minneapolis and around the University of Minnesota. The map uses a frozen geographic street graph and a published weekday rail timetable.
 
 ## Run the application
 
@@ -36,6 +36,17 @@ Track deployment under [Actions](https://github.com/jsherman999/pubtrans_mpls/ac
 - Layer switches independently control roads, buildings, labels, water, and live traffic pressure.
 - Named building labels appear as you zoom in, with collision-aware placement. Residence halls such as Frontier Hall are prioritized; apartments, townhomes, shops, campus, and workplace labels appear at closer zoom levels.
 
+### Light rail experiments
+
+1. Choose **Light rail** beside Fleet, or select a train, station (white dot) or parking marker on the map. Select a station and **Locate** to zoom in. The board shows next calls, incoming batch sizes (`+`), waiting parties and parking use. Parking markers appear on zoom or station selection.
+2. Start with **Published**: Metro Transit's Tuesday, December 15, 2026 schedule repeated on the simulation clock, including overnight trips. Enable **Custom Blue Line** or **Custom Green Line** to set 3–30 minutes between trains in each direction. Future departures use typical running times; in-progress trains finish. Short turns keep their scheduled times. **Restore published schedule** cancels custom intervals.
+3. **Constant parties per hour** redistributes the baseline inbound parties across trains by corridor and hour. **Constant parties per train** makes demand grow with frequency. Use **Set an arrival surge** for a one-time replacement batch at a station, subject to capacity. Inbound passengers walk 60 seconds before joining the orange curb count. Right-click surges default to road-only; clear that checkbox to include local rail options.
+4. Adjust walk limits, rail preference, transfer time, outbound share, inbound demand, train capacity and parking under the expandable controls. **Save run for comparison** keeps metric snapshots until the page closes or reloads. Use **Reset day** with the same demand seed between experiments. Switching rail service on/off resets the day; visibility controls do not affect service.
+
+**Routing:** Parties can walk to/from rail or use a pooled shuttle or eligible sedan on either end, including local trips and transfers between lines. Estimates compare up to four station candidates per end, directed road distance, fleet availability, walking, published times and an adjustable rail preference. Walking is approximated using connected road segments up to 55 km/h in either direction plus platform access, not verified pedestrian navigation. Active trips tracks the current leg and shows the full itinerary. A journey completes once at the final destination, even off-map; road legs and rail boardings are counted separately. Trains and private drivers have separate accounting from fleet journey completions.
+
+**Parking:** Some existing human drivers choose park-and-ride when it reduces driving and a return is feasible. Their cars stay in the same lot until retrieved. Idle sedans and shuttles can reserve fleet parking in anticipation of pickups. Facilities use building footprints or simulated locations and modeled entrances. Supplies, staging policies and train capacity are experiment settings, not real public parking or train availability. See [design and station research](LIGHT_RAIL_PLAN.md).
+
 ### Simulate and monitor the queue
 
 **Simulate a surge:** Right-click or long-press anywhere on the map, enter 1–1,000 rides and select **Queue rides**. With keyboard focus on the map, Shift+F10 targets the center. The pickup snaps to the nearest street node. The amber circle counts surge parties still waiting there, including those with a vehicle on the way. It drops by one per party as they board and disappears after the last pickup. The queue graph counts only unassigned requests. Pause before adding a surge to inspect every request in **Active trips** before dispatch.
@@ -50,7 +61,7 @@ The simulation includes sedans, shuttles, and buses with different capacities; p
 
 Each request represents a party of 1–4 people traveling together. **Willing to share a sedan** sets the probability that a new party opts in (0–100%, initially 50%). It does not set a target occupancy or change existing requests. Reset the day to regenerate the initial requests. Every party in a pooled sedan must have opted in. Shuttles always accept pooling; buses serve one party at a time.
 
-Dispatch considers the oldest request first when idle vehicles are available. It tries a compatible shared ride before assigning the first idle vehicle. When all vehicles are busy, it checks a rotating batch of up to six queued requests every 10 simulated seconds. A returning vehicle becomes available at the hub. This is a heuristic, not a fleet-wide optimizer.
+Dispatch considers the oldest eligible request first. It tries a compatible shared ride before assigning a nearby available vehicle. Station legs compare directed approaches for up to three nearby sedan/shuttle positions. When all vehicles are busy, dispatch checks a rotating batch of up to six queued requests every 10 simulated seconds. A vehicle heading to staging can be diverted; a hub-bound vehicle becomes available at the hub. This is a heuristic, not a fleet-wide optimizer.
 
 - Matching reserves seats for all assigned parties, including pending pickups (4 sedan seats, 8 shuttle seats). The new pickup and drop-off must be within 350 m and 600 m of remaining route nodes, respectively, in that order.
 - The dispatcher checks up to three nearby candidates using directed shortest paths. It keeps the current edge and existing stop order. The parties must overlap on board. At assignment, the new passenger leg must be at most 135% of its direct shortest distance. Existing trips have a cumulative allowance of 25% of their original dispatch-to-drop-off distance, capped at 600 m extra. These are distance checks, not arrival-time guarantees.
@@ -77,7 +88,7 @@ Desktop uses a three-column operational workspace. At narrower widths the map an
 - A 512.1 km directed street network
 - Local meter coordinates, street names, road classes, default speeds, source timestamps, labels, and approximate water geometry
 
-The browser reads only this checked-in file. It does not contact OpenStreetMap or any external map service.
+`data/rail.json` contains 352 scheduled trips on eight patterns, directional stop data, track geometry and 11 station complexes. The browser loads both checked-in datasets without contacting any external service.
 
 ### Rebuild and validate
 
@@ -92,13 +103,17 @@ The importer downloads the OSM-derived compact extracts listed in `CREDITS.md`, 
 
 The standard-library test suite checks schema and counts, edge references, destination reachability in both directions, demand-building connectivity and land-use coverage, high-volume dorm weighting, and a sensible West Bank–Northrop route.
 
-Optional browser checks for pooling require Node.js, Playwright and Google Chrome. With the local server running on port 8000, run `npm install --no-save --no-package-lock playwright` and `node tests/sharing.cjs`. Pass a site URL as an argument to test a deployment instead.
+To regenerate rail data, run `python3 scripts/prepare_rail.py path/to/gtfs.zip` with the specific snapshot in `CREDITS.md`. Station curb IDs refer to the checked-in road graph; review these after changing the roads. A later feed requires reviewing service dates, IDs, patterns and timing assumptions.
+
+Optional browser checks require Node.js, Playwright and Google Chrome. With the local server running on port 8000, run `npm install --no-save --no-package-lock playwright`, `node tests/sharing.cjs` and `node tests/rail.cjs`. Pass a site URL as an argument to test a deployment instead.
 
 ## Implementation
 
 - `index.html` — semantic application shell, controls, and guide
 - `styles.css` — responsive operational interface
 - `app.js` — Canvas renderer, camera, directed Dijkstra router, requests, vehicles, and UI state
+- `rail.js` — timetables, connections, passenger lifecycle, parking and staging
+- `rail-ui.js`, `rail.css` — rail map, station board, controls and experiments
 - `scripts/prepare_data.py` — reproducible offline data importer
 - `tests/validate_data.py` — geographic graph validation
 

@@ -7,6 +7,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050810'/%3E%3Cpath d='M6 24V8h13M6 16h17l4 4-4 4H11' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3C/svg%3E">
   <title>PubTrans Minneapolis — Street Network Lab</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="rail.css">
 </head>
 <body>
   <header class="topbar">
@@ -29,6 +30,16 @@
 
   <main class="workspace">
     <aside class="panel left-panel" aria-label="Map layers and places">
+      <section class="rail-summary">
+        <div class="section-heading"><h2>Light rail</h2><span id="rail-status"></span></div>
+        <button id="open-rail"><i></i><i></i><span id="rail-summary">Blue &amp; Green lines</span> →</button>
+        <div class="rail-layers">
+          <label><input type="checkbox" data-layer="tracks" checked> Tracks</label>
+          <label><input type="checkbox" data-layer="trains" checked> Trains</label>
+          <label><input type="checkbox" data-layer="stations" checked> Stations</label>
+          <label><input type="checkbox" data-layer="parking" checked> Parking</label>
+        </div>
+      </section>
       <section id="layers">
         <div class="section-heading"><h2>Map layers</h2><span>LIVE CANVAS</span></div>
         <div class="layer-list">
@@ -51,7 +62,7 @@
       <section class="legend-section">
         <div class="section-heading"><h2>Live fleet</h2><span id="fleet-total-legend">30 VEHICLES</span></div>
         <div class="legend"><span title="Sedan capacity: 4"><i class="sedan"></i>Sedan <b id="sedan-count">20</b></span><span title="Shuttle capacity: 8"><i class="shuttle"></i>Shuttle <b id="shuttle-count">6</b></span><span title="Bus capacity: 20"><i class="bus"></i>Bus <b id="bus-count">4</b></span><span><i class="request"></i>Queued pickup</span><span><i class="human"></i>Human car</span></div>
-        <p class="hub-note">Empty, undispatched vehicles return to the Central Transit Hub at Nicollet &amp; 7th.</p>
+        <p class="hub-note">Available vehicles wait at station lots or the Central Transit Hub at Nicollet &amp; 7th.</p>
       </section>
       <p class="attribution">© OpenStreetMap contributors · ODbL<br>Geometry is real; operations are illustrative.</p>
     </aside>
@@ -89,8 +100,36 @@
       <section id="controls">
         <div class="section-heading"><h2>Simulation</h2><span id="speed-readout">1×</span></div>
         <div class="playback-row"><button id="pause" class="pause-button">Pause</button><button id="reset">Reset day</button></div>
+        <div id="mode-buttons"><button id="fleet-mode" aria-pressed="true">Fleet</button><button id="rail-mode" aria-pressed="false">Light rail</button></div>
+        <div id="rail-panel" hidden>
+          <div class="section-heading"><h2>Station board</h2><span id="rail-clock"></span></div>
+          <div class="station-picker"><select id="rail-station" aria-label="Rail station"></select><button id="locate-station">Locate</button></div>
+          <div id="train-info" hidden></div>
+          <div id="rail-departures"></div>
+          <div id="station-info"></div>
+          <details><summary>Set an arrival surge</summary>
+            <label for="arrival-run">Inbound train</label><select id="arrival-run"></select>
+            <form id="arrival-form"><label for="arrival-count">Pickup parties</label><input type="number" id="arrival-count" min="0" max="500" value="8" required><button>Set</button></form>
+            <p class="control-help">Replaces this stop’s batch once. One rider per party; limited by available seats.</p>
+          </details>
+          <div class="section-heading"><h2>Train frequency</h2><span id="rail-schedule"></span></div>
+          <label class="toggle-row"><input type="checkbox" id="rail-enabled" checked><span>Rail service · resets day</span></label>
+          <div id="rail-intervals"></div>
+          <button id="published">Restore published schedule</button>
+          <label class="rail-label" for="arrival-mode">Inbound demand</label>
+          <select id="arrival-mode"><option value="hour">Constant parties per hour</option><option value="train">Constant parties per train</option></select>
+          <p class="control-help">Schedule changes affect future departures. Trains in service finish their trips.</p>
+          <details><summary>Demand &amp; routing</summary><div id="rail-routing"></div></details>
+          <details><summary>Parking &amp; staging</summary><div id="rail-parking"></div></details>
+          <div class="section-heading"><h2>Experiment</h2><span>SIMULATED</span></div>
+          <div id="rail-results"></div>
+          <label class="rail-label" for="rail-seed">Demand seed · applied at reset</label>
+          <input id="rail-seed" type="number" value="42" min="1" max="999999">
+          <button id="save-result">Save run for comparison</button>
+          <div id="saved-runs"></div>
+        </div>
         <div id="trip-panel" hidden>
-          <p class="control-help">Select a trip to see its route. Solid lines show distance traveled, dashed lines show the route ahead.</p>
+          <p class="control-help">Select a journey to see its route. Bars track the current leg. Blue and green lines show rail; white dots show walks. Dashed road segments are ahead.</p>
           <div class="section-heading"><h2>Active trips</h2><b id="active-total"></b></div>
           <div id="active-list" class="trip-list"></div>
           <div class="section-heading"><h2>Queued trips</h2><b id="queued-total"></b></div>
@@ -104,7 +143,7 @@
         <div class="fleet-control sedan-control"><label class="range-label" for="sedan-fleet"><span><i class="sedan"></i>Sedans <small>capacity 4</small></span><output id="sedan-fleet-output">20</output></label><input id="sedan-fleet" data-fleet-type="0" type="range" min="0" max="60" step="1" value="20"></div>
         <div class="fleet-control shuttle-control"><label class="range-label" for="shuttle-fleet"><span><i class="shuttle"></i>Shuttles <small>capacity 8</small></span><output id="shuttle-fleet-output">6</output></label><input id="shuttle-fleet" data-fleet-type="1" type="range" min="0" max="60" step="1" value="6"></div>
         <div class="fleet-control bus-control"><label class="range-label" for="bus-fleet"><span><i class="bus"></i>Buses <small>capacity 20</small></span><output id="bus-fleet-output">4</output></label><input id="bus-fleet" data-fleet-type="2" type="range" min="0" max="60" step="1" value="4"></div>
-        <p class="control-help">Each type adjusts independently. Empty vehicles without a dispatch return to the central hub.</p>
+        <p class="control-help">Idle sedans and shuttles can stage at stations. Other available vehicles return to the central hub.</p>
         <label class="range-label" for="sedan-share">Willing to share a sedan <output id="sedan-share-output">50%</output></label>
         <input id="sedan-share" type="range" min="0" max="100" step="1" value="50" aria-describedby="share-help">
         <p class="control-help" id="share-help">Applies to new requests. Shuttles always allow sharing. A match needs spare seats and a compatible route.</p>
@@ -141,6 +180,7 @@
       <p id="surge-location"></p>
       <label for="surge-count">Rides to queue (1–1,000)</label>
       <input id="surge-count" type="number" min="1" max="1000" step="1" value="10" inputmode="numeric" required autofocus>
+      <label class="toggle-row"><input type="checkbox" id="road-surge" checked> Road pickups only</label>
       <div class="playback-row"><button class="pause-button" type="submit">Queue rides</button><button id="cancel-surge" type="button">Cancel</button></div>
     </form>
   </dialog>
@@ -151,7 +191,10 @@
       <h3>Explore</h3><p>The entire area is fitted on startup. Drag to pan; use the wheel, pinch, or +/− buttons to zoom. Saved views jump to each district. Click a vehicle for its live state, then follow it if desired.</p>
       <h3>Ride surges</h3><p>Right-click or long-press the map to queue rides at the nearest street point. With the map focused, Shift+F10 uses its center. The orange circle counts parties still waiting, including those with a vehicle on the way. It drops as each party boards. The queue graph counts only unassigned rides.</p>
       <h3>Queue monitor</h3><p>The graph beneath the map tracks queued requests over the last 30 simulated minutes. Large digits show the current queue; the dashed amber threshold and run-peak digits show the maximum queue reached since the last reset. Requests are dispatched using directed Dijkstra routing.</p>
-      <h3>Fleet and transit hub</h3><p>Sedan, shuttle, and bus counts adjust independently, up to 60 of each type. Empty vehicles without a dispatch return to the Central Transit Hub at Nicollet &amp; 7th and wait until a compatible passenger request is available.</p>
+      <h3>Light rail</h3><p>Click a train, a white station dot or a parking marker, or choose Light rail beside Fleet. The board lists local times, directions and incoming pickup parties (+). Zoom in to see parking. Use Set an arrival surge to replace one train’s pickup count at a station. Parties walk for a minute before appearing at the curb.</p>
+      <h3>Frequency experiments</h3><p>The published schedule repeats Tuesday, December 15, 2026. Enable Custom Blue or Green to set minutes between trains. Hold demand constant by hour to compare waiting times, or by train to add riders with service. Save a run, reset with the same seed and compare. Switching rail service off or on resets the day. Hiding a layer only changes the map.</p>
+      <h3>Connections</h3><p>Riders favor practical rail journeys, walking where possible and using sedans or shuttles on either end. Off-map trips continue to their scheduled stop. Human drivers can park and ride back to their cars. Parking allocations, pedestrian access, train loads and passenger behavior are simulations, not real availability.</p>
+      <h3>Fleet and transit hub</h3><p>Sedan, shuttle, and bus counts adjust independently, up to 60 of each type. Idle sedans and shuttles can stage at station lots before arrivals. Other idle vehicles return to the Central Transit Hub at Nicollet &amp; 7th.</p>
       <h3>Ride sharing</h3><p>Each request is one party. Set the percentage of new parties willing to share a sedan, then reset the day to apply it to the starting fleet. All parties must agree to share a sedan. Shuttles always allow sharing; buses serve one party at a time. Vehicles can add stops for compatible requests along the way, subject to available seats, direction and detour limits. Active trips shows each party separately. The sharing counters count parties that actually travel together.</p>
       <h3>Building-based demand</h3><p>Requests originate across 933 real named buildings, including apartments, townhomes, shops, employers, and campus dorms. Demand can reach 600 requests per hour. Large dorms such as Frontier Hall are weighted for dozens of hourly calls, with residential, employment, campus, and retail patterns changing by time of day.</p>
       <h3>Signals and human drivers</h3><p>Directed streets constrain every route. Timed signals create red-light stops at selected intersections. Human cars enter from the area boundary, drive to a shop or workplace, dwell for an errand, and exit. Their entry rate adjusts from 20 to 200 cars per hour. Fleet vehicles detect human traffic up to 70 meters ahead and slow or stop to avoid it.</p>
@@ -160,6 +203,8 @@
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="rail.js"></script>
+  <script src="rail-ui.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

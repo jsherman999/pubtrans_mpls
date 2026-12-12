@@ -145,12 +145,12 @@ function demandWeight(place, isOrigin) {
   return place.weight * multiplier;
 }
 
-function weightedDemandPlace(isOrigin, other = null) {
+function weightedDemandPlace(isOrigin, other = null, random = rail.localRandom) {
   let fallback = null;
   for (let attempt = 0; attempt < 30; attempt++) {
     let total = 0;
     for (const place of data.demandPlaces) total += demandWeight(place, isOrigin);
-    let choice = Math.random() * total, selected = data.demandPlaces[0];
+    let choice = random() * total, selected = data.demandPlaces[0];
     for (const place of data.demandPlaces) {
       choice -= demandWeight(place, isOrigin);
       if (choice <= 0) { selected = place; break; }
@@ -163,22 +163,26 @@ function weightedDemandPlace(isOrigin, other = null) {
   return fallback;
 }
 
-function createRequest(originPlace = weightedDemandPlace(true)) {
+function createRequest(originPlace = weightedDemandPlace(true), allowRail = true) {
   let destinationPlace = weightedDemandPlace(false, originPlace);
   if (destinationPlace.node === originPlace.node) {
     destinationPlace = data.demandPlaces.find(place => place.node !== originPlace.node);
   }
   const request = {
-    id: Date.now() + Math.random(),
+    id: ++rail.serial,
     originName: originPlace.name, destinationName: destinationPlace.name,
     originKind: originPlace.kind, destinationKind: destinationPlace.kind,
     origin: originPlace.node, destination: destinationPlace.node,
-    willing: Math.random() * 100 < sedanShare, shared: false,
-    created: simTime, pickup: null, party: 1 + Math.floor(Math.random() * 4)
+    willing: rail.localRandom() * 100 < sedanShare, shared: false,
+    created: simTime, pickup: null, party: 1 + Math.floor(rail.localRandom() * 4)
   };
+  if (!allowRail || !routeByRail(request, originPlace.kind !== 'surge')) enqueueRequest(request);
+  return request;
+}
+
+function enqueueRequest(request) {
   requests.push(request);
   maxQueued = Math.max(maxQueued, requests.length);
-  return request;
 }
 
 function bindSurgeDialog() {
@@ -226,7 +230,7 @@ function bindSurgeDialog() {
   $('surge-form').addEventListener('submit', e => {
     e.preventDefault();
     const total = count.valueAsNumber;
-    for (let i = 0; i < total; i++) createRequest(origin);
+    for (let i = 0; i < total; i++) createRequest(origin, !$('road-surge').checked);
     dialog.close();
     // The nearest street may be outside the viewport at high zoom.
     const [x, y] = worldToScreen(...data.nodes[origin.node]);
@@ -238,7 +242,7 @@ function bindSurgeDialog() {
     layers.requests = true;
     document.querySelector('[data-layer="requests"]').checked = true;
     sampleQueue(true); updateUI(); drawQueueChart(); renderMap();
-    const message = `${origin.name}: ${total} ${total === 1 ? 'ride' : 'rides'} queued`;
+    const message = `${origin.name}: ${total} ${total === 1 ? 'journey' : 'journeys'} added`;
     logActivity(message); notify(message);
   });
 }
@@ -273,6 +277,7 @@ function resetSimulation() {
   demandAccumulator = 0; accumulator = 0; selectedVehicle = null; following = false;
   $('vehicle-card').hidden = true;
   $('activity-log').replaceChildren();
+  resetRail();
   for (let i = 0; i < Math.max(0, Math.min(Math.ceil(vehicles.length * 0.8), vehicles.length - 1)); i++) createRequest();
   dispatchRequests();
   sampleQueue(true);
@@ -281,6 +286,7 @@ function resetSimulation() {
 }
 
 function returnToHub(vehicle) {
+  if (vehicle.lot) return;
   const hubNode = transitHub().node;
   if (vehicle.node === hubNode && !vehicle.route.length) {
     vehicle.state = 'idle';
@@ -305,6 +311,7 @@ function serveStops(vehicle) {
       vehicle.onboard -= request.party;
       vehicle.trips.splice(vehicle.trips.indexOf(request), 1);
       completed++; rideTotal += simTime - request.pickup;
+      roadLegDone(request);
       if (request.shared) sharedCompleted++;
       logActivity(`${name} dropped off ${request.party} at ${request.destinationName}`);
     }
@@ -332,6 +339,7 @@ function planStops(vehicle, stops, congestion = congestionRouting) {
 }
 
 function assignTrip(vehicle, request, plan) {
+  vehicle.lot = null;
   Object.assign(vehicle, plan);
   request.tripStart = vehicle.distance;
   request.tripPath = [[vehicle.x, vehicle.y]];
@@ -382,6 +390,8 @@ function tryPool(request) {
     });
     if (!overlap || plan.stops.some(s => !s.pickup && s.request !== request &&
       vehicle.distance - s.request.tripStart + s.meters > s.request.maxDistance)) continue;
+    if (plan.stops.some(s => !s.pickup && s.request.journey?.phase === 'access' &&
+      simTime + s.meters / 6 + rail.transfer * 60 > s.request.journey.expected)) continue;
     const direct = findRoute(request.origin, request.destination, false);
     if (!direct || drop.meters - pickup.meters > direct.distance * 1.35) continue;
     assignTrip(vehicle, request, plan);
@@ -392,16 +402,37 @@ function tryPool(request) {
 }
 
 function dispatchRequests() {
-  const idle = vehicles.filter(v => v.state === 'idle');
-  while (idle.length && requests.length) {
-    const request = requests[0];
+  const idle = vehicles.filter(v => v.state === 'idle' || (requests.length && v.state === 'staging'));
+  let cars = idle.filter(v => v.type < 2).length;
+  for (let i = 0; idle.length && i < requests.length;) {
+    const request = requests[i];
+    if (request.journey && !cars) { i++; continue; }
+    const eligible = idle.filter(v => !request.journey || v.type < 2);
     if (!tryPool(request)) {
-      const vehicle = idle.shift();
+      const origin = data.nodes[request.origin];
+      eligible.sort((a,b) => Math.hypot(a.x-origin[0],a.y-origin[1]) - Math.hypot(b.x-origin[0],b.y-origin[1]));
+      let vehicle = eligible[0];
+      if (request.journey) {
+        // Compare directed pickup routes for nearby cars on distinct blocks.
+        let earliest = Infinity;
+        const checked = new Set();
+        for (const v of eligible) {
+          const node = v.route[0] ?? v.node;
+          if (checked.has(node)) continue;
+          checked.add(node);
+          const route = findRoute(node,request.origin);
+          const eta = route.duration + route.distance / 20;
+          if (eta < earliest) { vehicle = v; earliest = eta; }
+          if (checked.size === 3 || !eta) break;
+        }
+      }
       const plan = planStops(vehicle, tripStops(request));
-      if (!plan) break;
+      if (!plan) { i++; continue; }
+      idle.splice(idle.indexOf(vehicle), 1);
+      if (vehicle.type < 2) cars--;
       assignTrip(vehicle, request, plan);
     }
-    requests.shift();
+    requests.splice(i, 1);
   }
   // Bound work under sustained overload and rotate through the whole queue.
   if (requests.length && simTime >= nextPoolCheck) {
@@ -510,9 +541,9 @@ function avoidanceFactor(agent, isHuman) {
 function createHumanDriver() {
   if (!boundaryNodes.length || !humanErrands.length) return null;
   for (let attempt = 0; attempt < 8; attempt++) {
-    const entry = boundaryNodes[Math.floor(Math.random() * boundaryNodes.length)];
-    const errand = humanErrands[Math.floor(Math.random() * humanErrands.length)];
-    let exit = boundaryNodes[Math.floor(Math.random() * boundaryNodes.length)];
+    const entry = boundaryNodes[Math.floor(rail.driverRandom() * boundaryNodes.length)];
+    const errand = humanErrands[Math.floor(rail.driverRandom() * humanErrands.length)];
+    let exit = boundaryNodes[Math.floor(rail.driverRandom() * boundaryNodes.length)];
     if (entry === errand.node || exit === errand.node) continue;
     const inbound = findRoute(entry, errand.node), outbound = findRoute(errand.node, exit);
     if (!inbound || !outbound || !inbound.links.length || !outbound.links.length) continue;
@@ -522,6 +553,7 @@ function createHumanDriver() {
       links: inbound.links.concat(outbound.links), errandRemaining: inbound.nodes.length - 1,
       state: 'toErrand', errandName: errand.name, dwell: 0, distance: 0, edgeIndex: -1, exited: false
     };
+    parkAndRide(human, errand, exit, inbound);
     humans.push(human); return human;
   }
   return null;
@@ -532,8 +564,9 @@ function arriveHumanNext(human) {
   human.x = data.nodes[human.node][0]; human.y = data.nodes[human.node][1]; human.edgeIndex = -1;
   if (human.state === 'toErrand' && human.errandRemaining > 0) {
     human.errandRemaining--;
-    if (human.errandRemaining === 0) { human.state = 'errand'; human.dwell = 120 + Math.random() * 240; }
+    if (human.errandRemaining === 0) { human.state = 'errand'; human.dwell = 120 + rail.parkingRandom() * 240; }
   }
+  if (!human.route.length && human.state === 'toLot') parkDriver(human);
   if (!human.route.length && human.state === 'exiting') human.exited = true;
 }
 
@@ -606,12 +639,19 @@ function advanceRoadAgent(agent, dt, isHuman = false) {
 
 function stepSimulation(dt) {
   simTime += dt;
+  if (simTime % 2 === 0) updatePressure();
+  stepRail();
   demandAccumulator += dt * demand / 3600;
   while (demandAccumulator >= 1) { createRequest(); demandAccumulator--; }
   humanAccumulator += dt * humanRate / 3600;
   while (humanAccumulator >= 1) { createHumanDriver(); humanAccumulator--; }
   dispatchRequests(); sampleQueue(); buildTrafficGrid();
-  for (const vehicle of vehicles) advanceRoadAgent(vehicle, dt, false);
+  for (const vehicle of vehicles) {
+    const before = vehicle.distance, staging = vehicle.state === 'staging';
+    advanceRoadAgent(vehicle, dt, false);
+    rail.stats.km += (vehicle.distance - before) / 1000;
+    if (staging) rail.stats.staged += (vehicle.distance - before) / 1000;
+  }
   for (const human of humans) {
     if (human.state === 'errand') {
       human.dwell -= dt;
@@ -757,6 +797,7 @@ function renderMap() {
   if (layers.labels && zoomRatio > 2.4) drawStreetLabels();
   if (layers.signals && zoomRatio > 2.1) drawTrafficSignals();
   if (layers.humans) drawHumanDrivers(zoomRatio);
+  drawRail(zoomRatio);
   if (selectedTrip) drawTrip();
   drawVehicles(zoomRatio);
   if (layers.requests) drawSurges();
@@ -917,6 +958,7 @@ function drawTrafficSignals() {
 }
 function drawHumanDrivers(zoomRatio) {
   for (const human of humans) {
+    if (human.state === 'parked') continue;
     const p = worldToScreen(...lanePosition(human));
     if (p[0] < -20 || p[1] < -20 || p[0] > camera.width + 20 || p[1] > camera.height + 20) continue;
     const size = 6 * Math.min(1.4, Math.max(0.8, zoomRatio / 2));
@@ -956,11 +998,14 @@ function tripPoints() {
 }
 
 function showTrip(request, vehicle) {
-  const preview = vehicle ? null : findRoute(request.origin, request.destination)?.nodes.map(node => data.nodes[node]);
-  if (!vehicle && !preview) { selectedTrip = null; notify('No route available for this trip.'); return; }
-  selectedTrip = { request, vehicle, preview };
+  const transit = onTransit(request);
+  const preview = vehicle || transit ? null : findRoute(request.origin, request.destination)?.nodes.map(node => data.nodes[node]);
+  if (!vehicle && !preview && !transit) { selectedTrip = null; notify('No route available for this trip.'); return; }
+  selectedTrip = { request, vehicle, preview, phase:request.journey?.phase };
   selectedVehicle = null; following = false; $('vehicle-card').hidden = true;
-  const points = tripPoints();
+  const points = transit ? [] : tripPoints();
+  if (request.journey) points.push(...journeyLines(request.journey).flatMap(line => line.points));
+  if (!points.length) return;
   const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
   camera.x = (left + right) / 2; camera.y = (top + bottom) / 2;
@@ -970,6 +1015,11 @@ function showTrip(request, vehicle) {
 
 function drawTrip() {
   const { request, vehicle } = selectedTrip;
+  if (request.journey) {
+    if (!rail.journeys.has(request.journey)) return;
+    drawJourney(request.journey);
+    if (onTransit(request) || selectedTrip.phase !== request.journey.phase) return;
+  }
   if (vehicle && !vehicle.trips.includes(request)) return;
   const points = tripPoints().map(p => worldToScreen(...p));
   const split = vehicle ? request.tripPath.length : 0;
@@ -993,13 +1043,14 @@ function drawTrip() {
 function updateTrips() {
   if ($('trip-panel').hidden) return;
   const active = vehicles.filter(v => v.trips.length);
-  $('active-total').textContent = active.reduce((n, v) => n + v.trips.length, 0);
+  const transit = [...rail.journeys].filter(j => onTransit(j.request));
+  $('active-total').textContent = active.reduce((n, v) => n + v.trips.length, transit.length);
   $('queued-total').textContent = requests.length;
   if (selectedTrip) {
     const { request, vehicle } = selectedTrip;
     const assigned = active.find(v => v.trips.includes(request));
-    if (!assigned && !requests.includes(request)) selectedTrip = null;
-    else if (assigned !== vehicle) showTrip(request, assigned);
+    if (!assigned && !requests.includes(request) && !rail.journeys.has(request.journey)) selectedTrip = null;
+    else if (assigned !== vehicle || selectedTrip.phase !== request.journey?.phase) showTrip(request, assigned);
   }
   const live = new Set(requests);
   function row(request, vehicle) {
@@ -1014,29 +1065,39 @@ function updateTrips() {
       button.onclick = () => {
         const assigned = vehicles.find(v => v.trips.includes(request));
         if (selectedTrip?.request === request) selectedTrip = null;
-        else if (assigned || requests.includes(request)) showTrip(request, assigned);
+        else if (assigned || requests.includes(request) || rail.journeys.has(request.journey)) showTrip(request, assigned);
         updateTrips();
         if (selectedTrip && matchMedia('(max-width:900px)').matches) $('map-shell').scrollIntoView();
       };
       tripRows.set(request, button);
     }
-    const list = $(vehicle ? 'active-list' : 'queued-list');
+    const j = request.journey;
+    if (j) {
+      const text = journeyLabel(j);
+      if (button.title !== text) {
+        button.children[1].textContent = `${j.from} → ${j.to}`;
+        button.children[2].textContent = text;
+        button.title = text;
+      }
+    }
+    const list = $(vehicle || onTransit(request) ? 'active-list' : 'queued-list');
     if (button.parentNode !== list) list.append(button);
     const selected = selectedTrip?.request === request;
     if (button.ariaPressed !== String(selected)) button.setAttribute('aria-pressed', selected);
     const pooled = vehicle && (request.shared || vehicle.trips.length > 1);
-    const phase = vehicle ? `${TYPE[vehicle.type].name} ${vehicle.id}${pooled ? ' · Shared' : ''} · ${request.pickup === null ? 'To pickup' : 'On board'}` : 'Queued';
+    const phase = vehicle ? `${TYPE[vehicle.type].name} ${vehicle.id}${pooled ? ' · Shared' : ''} · ${request.pickup === null ? 'To pickup' : 'On board'}` : onTransit(request) ? journeyPhase(j) : 'Queued';
     if (button.dataset.phase !== phase) {
       button.dataset.phase = phase;
       button.firstChild.firstChild.textContent = phase;
     }
-    const progress = vehicle ? `${tripProgress(vehicle, request)}%` : '0%';
+    const progress = vehicle ? `${tripProgress(vehicle, request)}%` : onTransit(request) ? `${journeyProgress(j)}%` : '0%';
     if (button.firstChild.lastChild.textContent !== progress) {
       button.firstChild.lastChild.textContent = progress;
       button.style.setProperty('--progress', progress);
     }
   }
   for (const vehicle of active) for (const request of vehicle.trips) { live.add(request); row(request, vehicle); }
+  for (const j of transit) { live.add(j.request); row(j.request); }
   for (const request of requests) row(request);
   for (const [request, button] of tripRows) {
     if (!live.has(request)) { button.remove(); tripRows.delete(request); }
@@ -1128,8 +1189,8 @@ function updatePressure() {
   for (const human of humans) if (human.edgeIndex >= 0) pressure[human.edgeIndex] += 1;
 }
 function updateUI() {
+  updateRailUI();
   updateTrips();
-  updatePressure();
   $('sim-time').textContent = formatTime(simTime);
   $('run-status').textContent = running ? 'LIVE' : 'PAUSED';
   $('run-status').style.color = running ? '#34d399' : '#fbbf24';
@@ -1141,7 +1202,7 @@ function updateUI() {
     $(id + '-count').textContent = vehicles.filter(vehicle => vehicle.type === type).length;
   }
   $('hub-count').textContent = vehicles.filter(vehicle => vehicle.state === 'idle' && vehicle.node === transitHub().node).length;
-  $('completed').textContent = completed;
+  $('completed').textContent = rail.stats.finished;
   $('human-active').textContent = humans.length;
   $('human-layer-count').textContent = humans.length;
   $('fleet-yields').textContent = fleetYieldCount;
@@ -1213,6 +1274,7 @@ function renderPlaceList(filter) {
 
 function bindEvents() {
   $('toggle-trips').addEventListener('click', () => {
+    if (!$('rail-panel').hidden) showRailPanel(false);
     const open = $('trip-panel').hidden;
     $('trip-panel').hidden = !open;
     $('toggle-trips').setAttribute('aria-pressed', open);
@@ -1238,7 +1300,7 @@ function bindEvents() {
   document.querySelectorAll('[data-layer]').forEach(input => input.addEventListener('change', () => { layers[input.dataset.layer] = input.checked; }));
   $('place-search').addEventListener('input', e => renderPlaceList(e.target.value));
   $('pause').addEventListener('click', () => { running = !running; $('pause').textContent = running ? 'Pause' : 'Resume'; updateUI(); });
-  $('reset').addEventListener('click', () => { resetSimulation(); fitMap(); notify('Service day reset. Camera fitted to the full area.'); });
+  $('reset').addEventListener('click', () => { rail.seed = Number($('rail-seed').value) || 42; resetSimulation(); fitMap(); notify('Service day reset. Camera fitted to the full area.'); });
   $('speed').addEventListener('input', e => {
     speedIndex = Number(e.target.value); const label = [1, 4, 12][speedIndex] + '×';
     $('speed-output').value = label; $('speed-readout').textContent = label;
@@ -1338,6 +1400,7 @@ function bindEvents() {
 }
 function selectVehicleAt(e) {
   const rect = canvas.getBoundingClientRect(), x = e.clientX - rect.left, y = e.clientY - rect.top;
+  if (inspectRail(x, y)) return;
   let closest = null, best = 18;
   for (const vehicle of vehicles) {
     const p = worldToScreen(vehicle.x, vehicle.y), distance = Math.hypot(p[0] - x, p[1] - y);
@@ -1350,7 +1413,8 @@ async function init() {
   document.querySelector('.workspace').inert = true;
   bindEvents(); resizeCanvas(); resizeQueueChart();
   try {
-    const response = await fetch('data/minneapolis.json');
+    const [response, schedule] = await Promise.all([fetch('data/minneapolis.json'), fetch('data/rail.json')]);
+    if (!schedule.ok) throw new Error(`Rail data HTTP ${schedule.status}`);
     if (!response.ok) throw new Error(`Dataset HTTP ${response.status}`);
     data = await response.json();
     adjacency = Array.from({ length: data.nodes.length }, () => []);
@@ -1370,6 +1434,7 @@ async function init() {
     $('building-count').textContent = data.buildings.length.toLocaleString();
     $('place-count').textContent = data.places.length;
     $('demand-site-total').textContent = data.demandPlaces.length;
+    initRail(await schedule.json());
     populatePlaces(); prepareBuildingLabels(); prepareTrafficModel(); fitMap(); resetSimulation();
     $('map-empty').hidden = true;
     document.querySelector('.workspace').inert = false;
