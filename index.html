@@ -65,7 +65,7 @@
         <div class="map-actions"><button id="zoom-out" aria-label="Zoom out">−</button><span id="zoom-level">100%</span><button id="zoom-in" aria-label="Zoom in">+</button><button id="fit-map" class="fit-button">Fit</button></div>
       </div>
       <div id="map-shell" class="map-shell">
-        <canvas id="map" aria-label="Street map. Drag to pan, wheel or pinch to zoom. Click a vehicle to inspect it." tabindex="0"></canvas>
+        <canvas id="map" aria-label="Street map. Drag to pan, wheel or pinch to zoom. Click a vehicle to inspect it. Right-click or long-press to add a surge. Shift+F10 adds a surge at the map center." tabindex="0"></canvas>
         <div class="map-overlay"><span class="live-chip"><i></i>AUTONOMOUS FLEET</span><span id="render-stats">—</span></div>
         <div id="map-empty" class="map-empty"><strong>Loading Minneapolis network</strong><span>Preparing streets, buildings and routes…</span></div>
         <div class="map-bottom"><span id="view-label">DOWNTOWN + BOTH CAMPUS BANKS</span><span id="scale-label">1 km</span></div>
@@ -82,7 +82,7 @@
           <div class="queue-chart-labels"><span id="queue-start-time">07:00</span><span>LAST 30 SIMULATED MIN</span><span id="queue-end-time">07:00</span></div>
         </div>
       </section>
-      <div class="map-statusbar"><span><i class="status-dot"></i><b id="vehicle-count">0 vehicles</b> on real street geometry</span><span>Drag to pan · Scroll / pinch to zoom · Click a vehicle</span></div>
+      <div class="map-statusbar"><span><i class="status-dot"></i><b id="vehicle-count">0 vehicles</b></span><span>Right-click / hold for surge</span><span>Drag to pan · Scroll / pinch to zoom · Click a vehicle</span></div>
     </section>
 
     <aside class="panel right-panel" aria-label="Simulation controls">
@@ -135,12 +135,22 @@
     </aside>
   </main>
 
+  <dialog id="surge" aria-labelledby="surge-title">
+    <form id="surge-form">
+      <h2 id="surge-title">Add a ride surge</h2>
+      <p id="surge-location"></p>
+      <label for="surge-count">Rides to queue (1–1,000)</label>
+      <input id="surge-count" type="number" min="1" max="1000" step="1" value="10" inputmode="numeric" required autofocus>
+      <div class="playback-row"><button class="pause-button" type="submit">Queue rides</button><button id="cancel-surge" type="button">Cancel</button></div>
+    </form>
+  </dialog>
   <dialog id="guide">
     <div class="dialog-heading"><h2>Minneapolis network lab</h2><button id="close-guide" aria-label="Close guide">×</button></div>
     <div class="dialog-body">
       <p><strong>Real streets, illustrative operations.</strong> Vehicles follow a directed graph derived from OpenStreetMap road centerlines through downtown Minneapolis and both University of Minnesota campus banks.</p>
       <h3>Explore</h3><p>The entire area is fitted on startup. Drag to pan; use the wheel, pinch, or +/− buttons to zoom. Saved views jump to each district. Click a vehicle for its live state, then follow it if desired.</p>
-      <h3>Queue monitor</h3><p>The graph beneath the map tracks queued requests over the last 30 simulated minutes. Large digits show the current queue; the dashed amber threshold and run-peak digits show the maximum queue reached since the last reset. All requests are generated automatically and dispatched using directed Dijkstra routing.</p>
+      <h3>Ride surges</h3><p>Right-click or long-press the map to queue rides at the nearest street point. With the map focused, Shift+F10 uses its center. Each ride gets a destination and joins normal dispatch. Pause first to inspect the full surge before vehicles respond.</p>
+      <h3>Queue monitor</h3><p>The graph beneath the map tracks queued requests over the last 30 simulated minutes. Large digits show the current queue; the dashed amber threshold and run-peak digits show the maximum queue reached since the last reset. Requests are dispatched using directed Dijkstra routing.</p>
       <h3>Fleet and transit hub</h3><p>Sedan, shuttle, and bus counts adjust independently, up to 60 of each type. Empty vehicles without a dispatch return to the Central Transit Hub at Nicollet &amp; 7th and wait until a compatible passenger request is available.</p>
       <h3>Ride sharing</h3><p>Each request is one party. Set the percentage of new parties willing to share a sedan, then reset the day to apply it to the starting fleet. All parties must agree to share a sedan. Shuttles always allow sharing; buses serve one party at a time. Vehicles can add stops for compatible requests along the way, subject to available seats, direction and detour limits. Active trips shows each party separately. The sharing counters count parties that actually travel together.</p>
       <h3>Building-based demand</h3><p>Requests originate across 933 real named buildings, including apartments, townhomes, shops, employers, and campus dorms. Demand can reach 600 requests per hour. Large dorms such as Frontier Hall are weighted for dozens of hourly calls, with residential, employment, campus, and retail patterns changing by time of day.</p>

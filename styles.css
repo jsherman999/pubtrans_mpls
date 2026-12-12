@@ -7,6 +7,13 @@
 @media(max-width:600px){body{font-size:14px}.brand{font-size:12px;gap:6px}.brand svg{width:25px}.topbar{gap:8px}.top-metrics>span:first-child{display:none}.top-metrics{margin-left:auto}.top-metrics>span:nth-child(2){font-size:11px}.topbar .icon-button{width:44px;min-height:44px}.map-column{height:auto;min-height:0}.view-tabs{width:100%;order:1}.view-tabs button{flex:1;padding:5px 4px;font-size:10px;min-height:44px}.map-actions{position:absolute;top:72px;right:10px;z-index:3;background:#08101ddd;border:1px solid #22324c;border-radius:5px}.map-actions button{width:44px;min-height:44px;background:transparent;border:0}.map-actions span{display:none}.map-actions .fit-button{width:40px}.map-overlay{right:180px;font-size:8px}.map-overlay>span:last-child{display:none}.map-bottom{font-size:7px;letter-spacing:.06em}.left-panel,.right-panel{display:block}.map-statusbar{font-size:9px}.vehicle-card{width:200px}.route-field select{font-size:13px}.metric-grid strong{font-size:24px}.panel section{padding:18px}.toast{bottom:calc(18px + env(safe-area-inset-bottom));font-size:12px}.dialog-body{font-size:14px;padding-left:18px;padding-right:18px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
 #toggle-trips{border-color:#29465b;color:var(--cyan)}
+#surge{width:min(310px,calc(100vw - 24px))}
+#surge::backdrop{background:#02050c66}
+#surge-form{padding:18px}
+#surge-title{margin:0;font:600 16px var(--mono)}
+#surge-location{color:#fbbf24;font-size:13px;margin:8px 0 16px}
+#surge-count{display:block;width:100%;margin:6px 0 16px;padding:9px 10px;color:var(--text);background:#080e1a;border:1px solid #364967;border-radius:5px;font:18px var(--mono)}
+#map{-webkit-touch-callout:none}
 #toggle-trips[aria-pressed=true]{background:var(--cyan);color:#06101a;font-weight:600}
 .right-panel.trips-open{display:block}
 .trips-open :is(#simulation-settings,.metrics-section,.activity-section){display:none}

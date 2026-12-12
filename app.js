@@ -163,10 +163,11 @@ function weightedDemandPlace(isOrigin, other = null) {
   return fallback;
 }
 
-function createRequest() {
-  const originPlace = weightedDemandPlace(true);
-  const destinationPlace = weightedDemandPlace(false, originPlace);
-  if (!originPlace || !destinationPlace || originPlace.node === destinationPlace.node) return null;
+function createRequest(originPlace = weightedDemandPlace(true)) {
+  let destinationPlace = weightedDemandPlace(false, originPlace);
+  if (destinationPlace.node === originPlace.node) {
+    destinationPlace = data.demandPlaces.find(place => place.node !== originPlace.node);
+  }
   const request = {
     id: Date.now() + Math.random(),
     originName: originPlace.name, destinationName: destinationPlace.name,
@@ -178,6 +179,59 @@ function createRequest() {
   requests.push(request);
   maxQueued = Math.max(maxQueued, requests.length);
   return request;
+}
+
+function bindSurgeDialog() {
+  const dialog = $('surge'), count = $('surge-count');
+  let origin, holdTimer;
+  function openAt(clientX, clientY) {
+    if (!data || dialog.open) return;
+    const rect = canvas.getBoundingClientRect();
+    const [x, y] = screenToWorld(clientX - rect.left, clientY - rect.top);
+    let node, best = Infinity;
+    data.nodes.forEach(([nx, ny], i) => {
+      const distance = (nx - x) ** 2 + (ny - y) ** 2;
+      if (distance < best) { best = distance; node = i; }
+    });
+    const streets = adjacency[node].map(index => {
+      const edge = data.edges[edgeLookup[index][4] % data.edges.length];
+      return data.streetNames[edge[6]];
+    }).filter(name => name && name !== 'Unnamed street');
+    const location = [...new Set(streets)].slice(0, 2).join(' & ') || `Unnamed street #${node}`;
+    origin = { node, name: `Surge · ${location}`, kind: 'surge' };
+    $('surge-location').textContent = `${location} · ${Math.round(Math.sqrt(best))} m from selection`;
+    dragged = true;
+    pointers.clear(); pinchStart = null;
+    dialog.showModal(); count.select();
+  }
+  canvas.addEventListener('contextmenu', e => {
+    e.preventDefault(); clearTimeout(holdTimer);
+    openAt(e.clientX, e.clientY);
+  });
+  canvas.addEventListener('keydown', e => {
+    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    openAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  });
+  canvas.addEventListener('pointerdown', e => {
+    clearTimeout(holdTimer);
+    if (e.pointerType === 'touch' && pointers.size === 1) {
+      holdTimer = setTimeout(() => openAt(e.clientX, e.clientY), 550);
+    }
+  });
+  canvas.addEventListener('pointermove', () => { if (dragged) clearTimeout(holdTimer); });
+  for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, () => clearTimeout(holdTimer));
+  $('cancel-surge').addEventListener('click', () => dialog.close());
+  $('surge-form').addEventListener('submit', e => {
+    e.preventDefault();
+    const total = count.valueAsNumber;
+    for (let i = 0; i < total; i++) createRequest(origin);
+    dialog.close();
+    sampleQueue(true); updateUI(); drawQueueChart();
+    const message = `${origin.name}: ${total} ${total === 1 ? 'ride' : 'rides'} queued`;
+    logActivity(message); notify(message);
+  });
 }
 
 function transitHub() {
@@ -696,6 +750,7 @@ function renderMap() {
   if (layers.humans) drawHumanDrivers(zoomRatio);
   if (selectedTrip) drawTrip();
   drawVehicles(zoomRatio);
+  if (layers.requests) drawSurges();
   $('render-stats').textContent = `${visibleRoads.toLocaleString()} SEGMENTS · ${Math.round(camera.scale * 100) / 100} px/m`;
   updateScale();
 }
@@ -766,6 +821,7 @@ function drawRequests(zoomRatio) {
   if (!layers.requests) return;
   let drawn = 0;
   for (const request of requests) {
+    if (request.originKind === 'surge') continue;
     if (drawn >= 300) break;
     const p = worldToScreen(...data.nodes[request.origin]);
     if (p[0] < -15 || p[1] < -15 || p[0] > camera.width + 15 || p[1] > camera.height + 15) continue;
@@ -777,6 +833,22 @@ function drawRequests(zoomRatio) {
     ctx.fillStyle = '#fbbf24'; ctx.globalAlpha = 1; ctx.fill(); drawn++;
   }
   ctx.globalAlpha = 1;
+}
+function drawSurges() {
+  const counts = new Map();
+  for (const r of requests) {
+    if (r.originKind === 'surge') counts.set(r.origin, (counts.get(r.origin) || 0) + 1);
+  }
+  ctx.save();
+  ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const [node, count] of counts) {
+    const [x, y] = worldToScreen(...data.nodes[node]);
+    ctx.fillStyle = '#fbbf24'; ctx.strokeStyle = '#080d16'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, Math.max(11, ctx.measureText(count).width / 2 + 5), 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#080d16'; ctx.fillText(count, x, y);
+  }
+  ctx.restore();
 }
 function drawPlaces(zoomRatio) {
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -1209,6 +1281,7 @@ function bindEvents() {
     zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - rect.left, e.clientY - rect.top);
   }, { passive: false });
   canvas.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || (e.ctrlKey && e.pointerType === 'mouse')) return;
     canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); dragged = false;
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()]; pinchStart = { distance: Math.hypot(a.x - b.x, a.y - b.y), scale: camera.scale };
@@ -1230,7 +1303,8 @@ function bindEvents() {
     }
   });
   const release = e => {
-    pointers.delete(e.pointerId); if (pointers.size < 2) pinchStart = null;
+    if (!pointers.delete(e.pointerId)) return;
+    if (pointers.size < 2) pinchStart = null;
     if (!dragged && e.type === 'pointerup') selectVehicleAt(e);
   };
   canvas.addEventListener('pointerup', release); canvas.addEventListener('pointercancel', release);
@@ -1244,6 +1318,7 @@ function bindEvents() {
       if (e.key === 'ArrowLeft') camera.x -= delta; if (e.key === 'ArrowRight') camera.x += delta;
     }
   });
+  bindSurgeDialog();
   new ResizeObserver(resizeCanvas).observe(canvas);
   new ResizeObserver(resizeQueueChart).observe(queueCanvas);
 }

@@ -38,7 +38,9 @@ Track deployment under [Actions](https://github.com/jsherman999/pubtrans_mpls/ac
 
 ### Simulate and monitor the queue
 
-All passenger requests are generated automatically. Vehicles use Dijkstra routing over the directed graph; congestion-aware routing adds live vehicle pressure to edge costs and can be disabled for free-flow routes.
+**Simulate a surge:** Right-click or long-press anywhere on the map, enter 1–1,000 rides and select **Queue rides**. With keyboard focus on the map, Shift+F10 targets the center. The pickup snaps to the nearest street node. An amber count shows surge requests still waiting there. Pause before adding a surge to inspect every request in **Active trips** before dispatch.
+
+Background demand continues at the configured rate. Surge rides use the same destination weights, party sizes, sharing preferences and queue as automatic requests. Vehicles use Dijkstra routing over the directed graph; congestion-aware routing adds live vehicle pressure to edge costs and can be disabled for free-flow routes.
 
 A running graph beneath the map shows queued requests over the last 30 simulated minutes. Large digits show the current queue, while a dashed amber threshold and separate peak digits show the maximum queue reached during the current run. Resetting the service day clears the graph and peak.
 
