@@ -1,0 +1,7 @@
+# Publish the browser app without the original transfer archives or offline tools.
+exclude:
+  - PubTrans-Minneapolis-history.bundle
+  - PubTrans-Minneapolis-source.zip
+  - scripts
+  - tests
+  - README.md
