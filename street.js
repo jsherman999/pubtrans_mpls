@@ -335,10 +335,10 @@ function renderStreet(dt) {
   $('drive-road').textContent = street.road || 'Local street';
   $('drive-speed').textContent = Math.round(street.speed);
   const stop = car.stops[0], action = stop ? (stop.pickup ? 'Pickup · '+stop.request.originName : 'Drop-off · '+stop.request.destinationName) :
-    ({idle:'Awaiting dispatch',returning:'Returning to hub',staging:'Heading to station'})[car.state];
+    fleetStates[car.state];
   $('drive-next').textContent = street.tour ? 'Stadium & downtown · Landmark loop' : action;
   $('drive-state').textContent = street.tour ? 'Preview drive · outside fleet totals' :
-    `${TYPE[car.type].name} ${car.id} · ${car.onboard}/${TYPE[car.type].cap} aboard · ${(car.distance/1000).toFixed(1)} km`;
+    `${TYPE[car.type].name} ${car.id} · ${car.onboard}/${TYPE[car.type].cap} aboard · ${(car.distance/1000).toFixed(1)} km${energy.enabled ? ' · '+batteryLabel(car) : ''}`;
   $('drive-time').textContent = formatTime(simTime);
   if (street.menuSecond !== Math.floor(simTime)) {
     street.menuSecond = Math.floor(simTime);

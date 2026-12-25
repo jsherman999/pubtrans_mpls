@@ -15,6 +15,17 @@ const rail = {
   stations: [], patterns: [], runs: [], live: [], journeys: new Set(),
   colors: { Blue: '#509bff', Green: '#42df94' }
 };
+// Illustrative dollars. A scheduled fare covers the whole linked journey.
+const pricing = { ride:6, feeder:2, transit:2, sensitivity:2 };
+const money = amount => '$'+amount.toFixed(2);
+
+function quoteFare(request) {
+  const j = request.journey;
+  if (!j) return pricing.ride;
+  const feeders = Number(j.a?.walk === false) + Number(j.b?.walk === false);
+  return request.party * pricing.transit + feeders * pricing.feeder;
+}
+
 const DAY = 86400, START = 7 * 3600, JUNCTION = 4;
 const clockDay = () => Math.floor((simTime + START) / DAY);
 const stationAt = id => rail.stations[id];
@@ -77,7 +88,7 @@ function resetRail() {
   rail.visitRandom = seeded(rail.seed + 203);
   rail.modeRandom = seeded(rail.seed + 303);
   rail.journeys.clear(); rail.runs = []; rail.live = []; rail.second = -1; rail.direct = new Map();
-  rail.stats = { finished: 0, legs: 0, missed: 0, denied: 0, boarded: 0, wait: 0,
+  rail.stats = { quotes:0, quoted:0, direct:0, finished: 0, legs: 0, missed: 0, denied: 0, boarded: 0, wait: 0,
     staged: 0, km: 0, turnaways: 0, parked: 0, retrieved: 0, local: [0,0,0],
     inbound: 0, outbound: 0, feederWait: 0, feeders: 0, pooled: 0, duration: 0 };
   rail.inspectedTrain = null; rail.serial = 0;
@@ -234,18 +245,19 @@ function accessOptions(node, first, available) {
 }
 
 function planRail(request, outside, direct, deadline) {
-  const available = vehicles.filter(v => v.type < 2).length;
+  const available = vehicles.filter(v => v.type < 2 && !isCharging(v)).length;
   const starts = accessOptions(request.origin, true, available);
   const ends = outside ? [{s:outside, walk:true, meters:0, time:0}] : accessOptions(request.destination, false, available);
   let best;
   for (const a of starts) for (const b of ends) {
     const road = a.meters + b.meters;
-    if (road >= direct || (!outside && !available && road)) continue;
+    if (road >= direct || (!available && (!a.walk || !b.walk))) continue;
     const legs = itinerary(a.s.id, b.s.id, simTime + a.time, outside?.line);
     if (!legs) continue;
     const arrival = legs.at(-1).arrive + b.time;
-    const score = arrival + road / 12;
-    if (arrival <= deadline && (!best || score < best.score)) best = { a, b, legs, score };
+    const feederCost = (Number(!a.walk)+Number(!b.walk))*pricing.feeder*pricing.sensitivity*60;
+    const score = arrival + road / 12 + feederCost;
+    if (arrival + feederCost <= deadline && (!best || score < best.score)) best = { a, b, legs, score };
   }
   return best;
 }
@@ -274,11 +286,17 @@ function routeByTransit(request, automatic) {
     }
     direct = rail.direct.get(request.origin)[request.destination];
   } else if (!outside) direct = findRoute(request.origin, request.destination, false).distance;
-  const deadline = vehicles.length ? simTime + direct/6 + 90 + Math.min(900,requests.length*25/vehicles.length) + rail.tolerance*60 : Infinity;
-  const plan = rail.enabled && planRail(request,outside,direct,deadline);
-  const bus = !outside && buses.runs.length && planBus(request,deadline);
-  if (bus && (!plan || bus.score < plan.score)) {
-    startBusTrip(request,bus);
+  // Express the difference in party fares as equivalent travel time. The
+  // shared transit fare cancels out when comparing two scheduled options.
+  const available = vehicles.filter(v => !isCharging(v)).length;
+  const bonus = (pricing.ride - pricing.transit*request.party) * pricing.sensitivity * 60;
+  const deadline = available ? simTime + direct/6 + 90 + Math.min(900,requests.length*25/available)
+    + rail.tolerance*60 + bonus : Infinity;
+  let plan = rail.enabled && planRail(request,outside,direct,deadline);
+  const alternative = buses.runs.length && planBus(request,deadline,outside);
+  if (alternative && (!plan || alternative.score < plan.score)) plan = alternative;
+  if (plan && !plan.legs) {
+    startBusTrip(request,plan.bus);
     return true;
   }
   if (!plan) return false;
@@ -286,7 +304,9 @@ function routeByTransit(request, automatic) {
   const j = newJourney(request, legs, outside ? 'outbound' : 'local');
   j.a = a; j.b = b; j.eta = simTime + a.time; j.expected = legs[0].depart;
   if (outside) { j.to = outside.name; j.destination = null; }
-  if (a.walk) { j.phase = 'walkIn'; j.phaseStart = simTime; j.ready = j.eta; }
+  j.bus = plan.bus;
+  if (j.bus?.first) { j.phase = 'busWalk'; j.phaseStart = simTime; j.ready = j.bus.ready; }
+  else if (a.walk) { j.phase = 'walkIn'; j.phaseStart = simTime; j.ready = j.eta; }
   else {
     j.phase = 'access';
     request.destination = a.s.curb; request.destinationName = `${a.s.name} station`;
@@ -298,6 +318,10 @@ function routeByTransit(request, automatic) {
 function finishJourney(j) {
   rail.journeys.delete(j);
   if (j.request.event) j.request.event.finished++;
+  if (j.bus) {
+    buses.stats.finished++;
+    if (j.bus.link) buses.stats.connected++;
+  }
   const stats = rail.stats;
   stats.finished++; stats.duration += simTime - j.start;
   if (j.kind === 'local') stats.local[j.roads]++;
@@ -334,6 +358,7 @@ function releaseManifest(run, index, s) {
     const random = seeded(seed), place = weightedDemandPlace(false, {node:s.curb}, random);
     const request = { party, origin:null, originName:run.p.calls[0].name, destination:place.node,
       destinationName:place.name, ...partyPreferences(random,random) };
+    request.fare = pricing.transit*party + pricing.feeder;
     const j = newJourney(request, [{from:null, to:s.id, pattern:run.p, arrive:run.t[index]}], 'inbound');
     j.phase = 'toCurb'; j.phaseStart = simTime; j.ready = simTime + 60; j.trainId = run.id;
   }
@@ -350,6 +375,7 @@ function callStation(run, index) {
     if (j.step < j.legs.length) { j.phase = 'walkIn'; j.ready = simTime + rail.transfer * 60; }
     else if (j.driver) driverArrived(j);
     else if (j.kind === 'outbound') finishJourney(j);
+    else if (j.bus && !j.bus.first) beginConnection(j,true);
     else { j.phase = j.b.walk ? 'walkOut' : 'toCurb'; j.ready = simTime + (j.b.walk ? j.b.time : 60); }
   }
   if (id === null || !c.board) return;
@@ -361,6 +387,7 @@ function callStation(run, index) {
     const exit = destinationIndex(run, index, leg.to);
     if (exit < 0) continue;
     if (run.load + j.party > run.capacity) { rail.stats.denied++; continue; }
+    if (j.bus?.first && !j.step) buses.stats.busFirst++;
     rail.stats.boarded++; rail.stats.wait += simTime - j.ready;
     j.phase = 'train'; j.run = run; j.exit = exit; j.trainId = run.id;
     leg.pattern = run.p; leg.depart = simTime; leg.arrive = run.t[exit];
@@ -469,7 +496,7 @@ function stageFleet() {
     for (let i = 0; i < need && free.length; i++) {
       free.sort((a,b) => s.to[a.node] - s.to[b.node]);
       const v = free.shift(), route = findRoute(v.node, s.entrance);
-      if (!route) continue;
+      if (!route || !canFinish(v,route.nodes.slice(1))) continue;
       v.lot = s; v.route = route.nodes.slice(1); v.links = route.links;
       v.state = v.route.length ? 'staging' : 'idle';
     }

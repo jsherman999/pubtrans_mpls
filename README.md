@@ -7,7 +7,8 @@ A browser simulation of trips across downtown Minneapolis and the University of 
 ### Try an experiment
 
 - [Ride in a live SDEV](https://jsherman999.github.io/pubtrans_mpls/?view=street) or [preview the stadium loop](https://jsherman999.github.io/pubtrans_mpls/?view=stadium).
-- [Set up a football game](https://jsherman999.github.io/pubtrans_mpls/?view=events). Select **Leaving the venue**, then **Start surge**. Watch the four loading areas, the event trip counts and the peak road queue. At 12× map playback a 45-minute wave takes about 28 seconds on a device keeping up with the simulation.
+- [Set up a football game](https://jsherman999.github.io/pubtrans_mpls/?view=events). Select **Leaving the venue**, then **Start surge**. Leave the 15-minute delay in place to watch SDEVs drive to the four pickup areas. Compare the number ready at the first request, kilometers driven to the venue and peak queue with automatic staging on and off.
+- [Test the charging queue](https://jsherman999.github.io/pubtrans_mpls/?view=energy). Set starting charge to 20% and choose **Reset day**. Compare one plug with four, watching how quickly vehicles become available for pickup.
 - [Change passenger preferences](https://jsherman999.github.io/pubtrans_mpls/?view=riders) or [choose bus routes](https://jsherman999.github.io/pubtrans_mpls/?view=buses). Pause, reset the day and start the same event again. Keep the seed, clock and party count fixed when comparing runs.
 
 The simulation uses published schedules and illustrative passenger behavior. The event presets represent a sample of local trips. They do not model total attendance or predict real traffic.
@@ -56,9 +57,13 @@ Click **SDEV street view** on the map to ride in the selected vehicle or a movin
 
 Open **Buses** to see trips on Routes 3 and 22 and the D and E lines. Click an orange bus to see departures at its next stop, or zoom in and choose a stop. The board shows the last modeled stop in the direction of travel. The published weekday repeats daily. Service switches reset the day. Map visibility switches leave routing and service unchanged. Capacity changes apply when a bus enters the modeled area.
 
-Each local party open to transit compares a direct fleet trip with available rail and single-bus itineraries. The planner checks connected walking distances, a 15-second boarding allowance, departures within an hour of reaching the stop, published travel time and the final walk. The extra-time setting limits acceptable delay over the estimated direct trip. The rail score also accounts for feeder distance. A full bus leaves a party together for a later compatible departure on the same line. Active trips shows the two walks and the orange route. A completed bus journey counts once. Bus seats represent modeled local loads only.
+Parties open to transit compare a direct fleet trip with scheduled bus, light rail and combined itineraries. The planner checks street walking distances, departure times, ride times and the final walk. A walk to the first bus includes a 15-second boarding allowance. The planner looks up to an hour ahead for buses from each stop.
 
-The schedule covers in-map stops and uses the published shape between calls. It does not model bus-to-bus or bus-to-rail transfers, through-passengers from outside the map, or traffic delays to scheduled buses. Magenta **on-demand buses** remain a separate fleet resource.
+**Bus ↔ rail transfers** let a party take one bus before or after a rail journey. For local trips combining both services, passengers walk at both ends. The planner allows up to 450 m between platforms by default, using a separate walk limit under **Buses**. It adds the transfer buffer under **Rail** (three minutes by default) to the walk at 1.3 m/s. Changes to the transfer switch and walk limit affect new trips.
+
+Select a bus stop to see nearby rail connections. **Inspect active transfer** opens a passenger's itinerary on the map when a connecting trip is underway. Each vehicle needs seats for the whole party. After a delay, the party walks from the actual alighting time and waits for the next compatible departure if it misses the connection. Each journey counts once at its final destination. The bus panel reports boardings by transfer direction, missed connections and completed linked trips.
+
+Scheduled buses follow published paths between in-map stops. The simulation omits bus-to-bus connections, through-passengers from outside the map and traffic delays to scheduled buses. Magenta **on-demand buses** remain a separate fleet resource.
 
 ### Light rail experiments
 
@@ -81,6 +86,10 @@ The schedule covers in-map stops and uses the published shape between calls. It 
 | Baseball at Target Field | 60 min | 165 min | 40 min |
 | Concert at Target Center | 45 min | 120 min | 30 min |
 
+**Pre-position SDEVs for departures** applies to waves of 40 or more departing parties. The default lead time is 15 minutes before the departure window. For two-wave events this is near the end of the game or show. Arrival pickups remain dispersed across the city. Every 15 simulated seconds until the first departure request, the planner checks for an empty road queue and idle sedans or shuttles free of station reservations. It targets one vehicle per 12 departing parties, rounded up, capped at 15% of the sedan and shuttle fleet by default. The cap rounds down to a whole vehicle. Raise it for a small fleet if the target is zero.
+
+Each reserved vehicle drives to one of the four loading areas, using battery energy and street capacity. It waits for a pickup at that location. Stopping the wave, disabling pre-positioning or releasing the last request sends any unused cars back to the hub. Vehicles already carrying or assigned to riders continue their trips. The event panel shows average wait for direct departing parties already picked up. Check the pickup count alongside the average while trips are still queued. A larger reserve can increase waits elsewhere in the city.
+
 **Instant surges** work anywhere. Right-click or long-press anywhere on the map, enter 1–1,000 rides and select **Queue rides**. With keyboard focus on the map, Shift+F10 targets the center. The pickup snaps to the nearest street node. The amber circle counts surge parties still waiting there, including those with a vehicle on the way. It drops by one per party as they board and disappears after the last pickup. The queue graph counts only unassigned requests. Pause before adding a surge to inspect every request in **Active trips** before dispatch.
 
 Background demand continues at the configured rate. Surge rides use the same destination weights, party sizes, sharing preferences and queue as automatic requests. Vehicles use Dijkstra routing over the directed graph; congestion-aware routing adds live vehicle pressure to edge costs and can be disabled for free-flow routes.
@@ -95,11 +104,31 @@ Each request represents a party of 1–4 people traveling together. In **Riders*
 
 **Open to buses or rail** controls how many new parties consider scheduled service. The walk limit applies at each end. Increase **Extra transit time allowed** to let riders accept a longer journey by transit. These are eligibility settings, not quotas. Road-only instant surges bypass the comparison.
 
-Dispatch considers the oldest eligible request first. It tries a compatible shared ride before assigning a nearby available vehicle. Station legs compare directed approaches for up to three nearby sedan/shuttle positions. When all vehicles are busy, dispatch checks a rotating batch of up to six queued requests every 10 simulated seconds. A vehicle heading to staging can be diverted; a hub-bound vehicle becomes available at the hub. This is a heuristic, not a fleet-wide optimizer.
+Dispatch considers the oldest eligible request first. It tries a compatible shared ride before assigning a nearby available vehicle. Station legs compare directed approaches for up to three nearby sedan/shuttle positions. When all vehicles are busy, dispatch checks a rotating batch of up to six queued requests every 10 simulated seconds. A vehicle heading to a rail station can be diverted. A vehicle reserved for a venue serves its assigned pickup area. A hub-bound vehicle returns to service after arriving and completing any required charging. This is a heuristic, not a fleet-wide optimizer.
 
 - Matching reserves seats for all assigned parties, including pending pickups (4 sedan seats, 8 shuttle seats). The new pickup and drop-off must be within 350 m and 600 m of remaining route nodes, respectively, in that order.
 - The dispatcher checks up to three nearby candidates using directed shortest paths. It keeps the current edge and existing stop order. The parties must overlap on board. The pooling slider allows 0–50% extra ride distance (default 25%). The first rider’s baseline is the original planned ride and additional riders use their direct shortest distance. Later insertions recheck those budgets. Existing parties also have a dispatch-to-drop-off allowance at the same rate capped at 600 m extra. Traffic can still delay arrival.
 - **Active trips** shows separate rows, progress and destinations for each party. A shared assignment is marked **Shared**. The live sharing counters count actual overlap: vehicles currently carrying multiple parties and completed requests that rode with another party for part of the journey. A party of four riding alone is not a shared trip.
+
+### Fares and passenger choice
+
+Under **Riders**, set a direct ride price per party ($6 by default), a transit fare per rider ($2) and the price per party for each SDEV ride to or from rail ($2). A single transit fare covers all bus and rail boardings in the journey. These are illustrative prices. Existing requests retain their quotes, visible in **Active trips**.
+
+**Time per dollar saved** converts the difference in the whole party's fares into minutes. At the default two minutes per dollar, a solo rider saving $4 on a bus can accept eight more minutes beyond the usual extra-time allowance. A party of four paying $8 for that bus would require a trip four minutes faster than the usual cutoff. Set the slider to zero to ignore price. Trips to off-map rail destinations have no comparable direct drive. Inbound train batches are separate from the local fare choice and quote statistics.
+
+### Batteries and charging
+
+**Energy** controls the on-demand fleet. Each vehicle starts at 65% charge by default. Changes to starting charge apply on the next reset. Switching battery limits on or off resets the day. The model uses illustrative, constant energy use per kilometer driven, including empty trips.
+
+| Vehicle | Pack capacity | Consumption |
+| --- | ---: | ---: |
+| Sedan | 60 kWh | 0.20 kWh/km |
+| Shuttle | 95 kWh | 0.36 kWh/km |
+| On-demand bus | 260 kWh | 1.20 kWh/km |
+
+Dispatch checks the route through all proposed pickups and drop-offs, the shortest directed return to Nicollet & 7th and a 10% reserve. This also applies to shared rides and staging. If a new assignment would put an empty car below its reserve, dispatch sends it to charge and tries another vehicle. Vehicles finish their assigned trips before returning at or below 20%.
+
+The hub starts with four plugs at 90 kW each. Change plug count or power during a run. Vehicles wait in arrival order, charge at constant power to 85% and rejoin dispatch. Select a vehicle in **Energy** to locate it. **Save run for comparison** under **Rail** includes charging, staging, fare and transfer metrics.
 
 ### Signals, human drivers, and avoidance
 
@@ -150,17 +179,18 @@ The standard-library test suite checks schema and counts, edge references, desti
 
 To regenerate rail data, run `python3 scripts/prepare_rail.py path/to/gtfs.zip` with the specific snapshot in `CREDITS.md`. Station curb IDs refer to the checked-in road graph; review these after changing the roads. A later feed requires reviewing service dates, IDs, patterns and timing assumptions.
 
-Optional browser checks require Node.js, Playwright and Google Chrome. With the local server running on port 8000, run `npm install --no-save --no-package-lock playwright`, `node tests/sharing.cjs`, `node tests/rail.cjs` and `node tests/lab.cjs`. Pass a site URL as an argument to test a deployment instead.
+Optional browser checks require Node.js, Playwright and Google Chrome. With the local server running on port 8000, run `npm install --no-save --no-package-lock playwright`, `node tests/sharing.cjs`, `node tests/rail.cjs`, `node tests/lab.cjs` and `node tests/operations.cjs`. Pass a site URL as an argument to test a deployment instead.
 
 ## Implementation
 
 - `index.html` — semantic application shell, controls, and guide
 - `styles.css` — responsive operational interface
 - `app.js` — Canvas renderer, camera, directed Dijkstra router, requests, vehicles, and UI state
-- `events.js` — seeded venue demand, wave timing and trip attribution
-- `buses.js`, `scripts/prepare_buses.py` — scheduled bus routing, service, display and GTFS extraction
+- `events.js` — seeded venue demand, wave timing, pre-positioning and trip attribution
+- `energy.js` — battery range checks, hub routing, plug queues and charging
+- `buses.js`, `scripts/prepare_buses.py` — scheduled bus routing, bus–rail connections, display and GTFS extraction
 - `street.js`, `city.js` — live SDEV camera, WebGL renderer and landmark models
-- `lab.css` — passenger, event, bus and street-view controls
+- `lab.css` — passenger, event, bus, energy and street-view controls
 - `rail.js` — timetables, connections, passenger lifecycle, parking and staging
 - `rail-ui.js`, `rail.css` — rail map, station board, controls and experiments
 - `scripts/prepare_data.py` — reproducible offline data importer

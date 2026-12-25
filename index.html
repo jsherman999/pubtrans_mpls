@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#050810">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23050810'/%3E%3Cpath d='M6 24V8h13M6 16h17l4 4-4 4H11' fill='none' stroke='%2322d3ee' stroke-width='2'/%3E%3C/svg%3E">
   <title>PubTrans Minneapolis — Street Network Lab</title>
-  <link rel="stylesheet" href="styles.css?v=2">
-  <link rel="stylesheet" href="rail.css?v=2">
-  <link rel="stylesheet" href="lab.css?v=2">
+  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="rail.css?v=3">
+  <link rel="stylesheet" href="lab.css?v=3">
 </head>
 <body>
   <header class="topbar">
@@ -109,12 +109,29 @@
           <button id="riders-mode" aria-pressed="false">Riders</button>
           <button id="events-mode" aria-pressed="false">Events</button>
           <button id="buses-mode" aria-pressed="false">Buses</button>
+          <button id="energy-mode" aria-pressed="false">Energy</button>
           <button id="rail-mode" aria-pressed="false">Rail</button>
         </div>
         <div id="playback-speed">
         <label class="range-label" for="speed">Playback speed <output id="speed-output">1×</output></label>
         <input id="speed" type="range" min="0" max="2" step="1" value="0">
         <div class="range-ticks"><span>1×</span><span>4×</span><span>12×</span></div>
+        </div>
+        <div id="energy-panel" class="lab-panel" hidden>
+          <div class="section-heading"><h2>Charging hub</h2><span>NICOLLET &amp; 7TH</span></div>
+          <label class="toggle-row"><input type="checkbox" id="energy-enabled" checked> Battery limits · resets day</label>
+          <div id="energy-live">
+            <div class="charge-summary">
+              <span>Mean charge</span><strong id="battery-mean"></strong>
+              <div class="charge-track"><div id="battery-fill"></div></div>
+            </div>
+            <div id="energy-stats" class="lab-stats"></div>
+            <button id="locate-hub" class="secondary-button">Locate charging hub</button>
+            <div id="power-settings"></div>
+            <p class="control-help">Vehicles head back at 20% or when a new trip would leave less than 10% after returning. Plugs serve the queue in arrival order up to 85% charge.</p>
+            <div class="section-heading"><h2>Fleet batteries</h2><span>SELECT TO LOCATE</span></div>
+            <div id="energy-fleet"></div>
+          </div>
         </div>
         <div id="riders-panel" class="lab-panel" hidden>
           <div class="section-heading"><h2>Passenger preferences</h2></div>
@@ -125,15 +142,22 @@
           <label class="range-label" for="detour">Extra distance for pooling <output id="detour-output">25%</output></label>
           <input id="detour" type="range" min="0" max="50" step="5" value="25">
           <p class="control-help" id="share-help">Consent and detour limits apply to new parties. At 0% sharing, parties ride alone in that vehicle type. An on-demand bus takes one party at a time.</p>
+          <div class="section-heading"><h2>Fare sensitivity</h2><span>SIMULATED</span></div>
+          <div id="fare-settings"></div>
+          <p class="control-help" id="fare-example"></p>
+          <p class="control-help">A feeder is an SDEV trip to or from a station. Each leg costs one party fare. One transit fare per rider covers all transfers. New trips keep their quoted price.</p>
           <div class="section-heading"><h2>Scheduled transit</h2></div>
           <label class="range-label" for="transit-share">Open to buses or rail <output id="transit-share-output">100%</output></label>
           <input id="transit-share" type="range" min="0" max="100" value="100">
           <div id="transit-routing"></div>
-          <p class="control-help">New local parties compare the fastest practical transit option to a direct ride. Each end has its own walk allowance. Longer rail connections can use a fleet vehicle. Inbound train batches are separate.</p>
+          <p class="control-help">Riders compare travel time and fare against a direct ride. Savings can extend the extra time allowance. Each end has its own walk allowance. Longer rail connections can use a fleet vehicle. Inbound train batches are separate.</p>
           <div class="lab-stats" id="rider-stats"></div>
         </div>
         <div id="events-panel" class="lab-panel" hidden>
           <div class="section-heading"><h2>Venue surge</h2><span>SIMULATED</span></div>
+          <label class="toggle-row"><input type="checkbox" id="auto-stage" checked> Pre-position SDEVs for departures</label>
+          <div id="stage-settings"></div>
+          <p class="control-help" id="stage-policy">For 40+ departing parties, reserve up to one idle sedan or shuttle per 12 parties across four pickup areas. Set a start delay for time to get there.</p>
           <form id="event-form">
             <label for="event-venue">Event</label>
             <select id="event-venue"><option>Football · U.S. Bank Stadium</option><option>Baseball · Target Field</option><option>Concert · Target Center</option></select>
@@ -141,7 +165,7 @@
             <select id="event-phase"><option value="out">Leaving the venue</option><option value="in">Arriving at the venue</option><option value="both">Arrivals and departures</option></select>
             <div class="event-fields">
               <label>Parties per wave<input type="number" id="event-count" min="1" max="1000" required value="180"></label>
-              <label>Start in minutes<input type="number" id="event-delay" min="0" max="1440" required value="0"></label>
+              <label>Start in minutes<input type="number" id="event-delay" min="0" max="1440" required value="15"></label>
             </div>
             <p id="event-model" class="control-help"></p>
             <button class="primary-button" id="start-event">Start surge</button>
@@ -149,21 +173,28 @@
           <div id="event-progress" hidden>
             <strong id="event-title"></strong><p id="event-status"></p>
             <progress id="event-bar"></progress><p id="event-stats"></p>
+            <p id="gate-wait" hidden></p>
             <div class="playback-row"><button id="locate-event">Show venue</button><button id="stop-event">Stop wave</button></div>
           </div>
+          <p id="stage-summary" class="lab-callout" hidden></p>
           <p class="control-help">Each wave adds trips to the normal demand. Stops are modeled street corners. Stopping cancels future requests only. Reset day clears the event.</p>
         </div>
         <div id="buses-panel" class="lab-panel" hidden>
           <div class="section-heading"><h2>Scheduled buses</h2><span id="bus-date"></span></div>
           <div id="bus-lines"></div>
           <p class="control-help">Switching routes resets the day. These published services operate separately from the on-demand fleet.</p>
+          <label class="toggle-row"><input type="checkbox" id="bus-transfers" checked> Allow bus ↔ rail transfers</label>
+          <div id="transfer-settings"></div>
+          <p class="control-help">Changes affect new trips. Transfer time includes the connecting walk plus the buffer set under Rail.</p>
           <label class="range-label" for="bus-capacity">Seats on new departures <output id="bus-capacity-output">40</output></label>
           <input id="bus-capacity" type="range" min="4" max="100" value="40">
           <label for="bus-stop">Stop departures</label>
           <div class="station-picker"><select id="bus-stop"></select><button id="locate-bus">Locate</button></div>
+          <p class="control-help" id="bus-link"></p>
           <div id="bus-board"></div>
+          <button class="secondary-button" id="inspect-transfer">Inspect active transfer</button>
           <div id="bus-stats" class="lab-stats"></div>
-          <p class="control-help">Direct, walk-up trips within the mapped area. Full buses leave parties together for the next compatible departure. Adjust willingness and walking limits under Riders.</p>
+          <p class="control-help">Full buses leave parties together for the next compatible departure. Adjust willingness and walking limits under Riders.</p>
         </div>
         <div id="rail-panel" hidden>
           <div class="section-heading"><h2>Station board</h2><span id="rail-clock"></span></div>
@@ -200,6 +231,7 @@
           <div id="queued-list" class="trip-list"></div>
         </div>
         <div id="simulation-settings">
+        <button id="open-energy"><span>Fleet batteries</span><b id="energy-summary"></b><span aria-hidden="true">→</span></button>
         <div class="fleet-total"><span>Active fleet</span><strong id="fleet-output">30 vehicles</strong></div>
         <div class="fleet-control sedan-control"><label class="range-label" for="sedan-fleet"><span><i class="sedan"></i>Sedans <small>capacity 4</small></span><output id="sedan-fleet-output">20</output></label><input id="sedan-fleet" data-fleet-type="0" type="range" min="0" max="60" step="1" value="20"></div>
         <div class="fleet-control shuttle-control"><label class="range-label" for="shuttle-fleet"><span><i class="shuttle"></i>Shuttles <small>capacity 8</small></span><output id="shuttle-fleet-output">6</output></label><input id="shuttle-fleet" data-fleet-type="1" type="range" min="0" max="60" step="1" value="6"></div>
@@ -271,6 +303,9 @@
       <h3>SDEV street view</h3><p>Use the button at the upper left of the map, or select a vehicle and choose Ride in this SDEV. The menu also offers a landmark loop from South 4th Street past U.S. Bank Stadium. Drag to look around, then use Face forward to center the camera. The small map shows the route ahead. Street view uses WebGL 2 and its own speed scale. Close with × or Escape to restore map speed.</p>
       <h3>Venue events</h3><p>Choose Events to simulate football at U.S. Bank Stadium, baseball at Target Field or a concert at Target Center. Try departures first. The crowd builds and thins over time across four street corners. A two-wave scenario includes the time spent inside. The counter tracks parties released and completed. A party using rail and a feeder counts once under rail.</p>
       <h3>Scheduled buses</h3><p>Choose Buses for route switches, departure times and seat limits. Orange buses follow the published timetable. Riders walk to a stop, board together and walk to the destination. Map layer switches hide service without changing it. Changing which routes run resets the day.</p>
+      <h3>Event staging</h3><p>In Events, leave a start delay so idle sedans and shuttles can drive to pickup areas before the first departures. For events with at least 40 departing parties, the fleet cap and expected crowd size limit how many wait at the venue. Stopping releases reserved cars. Staging uses energy and takes vehicles out of general service.</p>
+      <h3>Transfers and fares</h3><p>In Buses, turn on transfers to connect a bus with light rail in either direction. Walking time and the transfer buffer affect which departure a party can catch. In Riders, set how many minutes a party will trade for each dollar saved. One transit ticket per rider covers transfers. Each fleet leg is priced separately per party. Active trips shows the total quote.</p>
+      <h3>Battery limits</h3><p>Use Energy to change the number and speed of chargers at Nicollet &amp; 7th. Starting charge takes effect on reset. Vehicles reserve enough energy to return after their last stop, then wait for a free plug and charge to 85%. Pick a vehicle in the battery list to see it on the map. Battery sizes and energy use are illustrative.</p>
       <h3>Instant ride surges</h3><p>Right-click or long-press the map to queue rides at the nearest street point. With the map focused, Shift+F10 uses its center. The orange circle counts parties still waiting, including those with a vehicle on the way. It drops as each party boards. The queue graph counts only unassigned rides.</p>
       <h3>Queue monitor</h3><p>The graph beneath the map tracks queued requests over the last 30 simulated minutes. Large digits show the current queue; the dashed amber threshold and run-peak digits show the maximum queue reached since the last reset. Requests are dispatched using directed Dijkstra routing.</p>
       <h3>Light rail</h3><p>Click a train, a white station dot or a parking marker, or choose Rail. The board lists local times, directions and incoming pickup parties (+). Zoom in to see parking. Use Set an arrival surge to replace one train’s pickup count at a station. Parties walk for a minute before appearing at the curb.</p>
@@ -285,12 +320,13 @@
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="rail.js?v=2"></script>
-  <script src="rail-ui.js?v=2"></script>
-  <script src="buses.js?v=2"></script>
-  <script src="events.js?v=2"></script>
-  <script src="city.js?v=2"></script>
-  <script src="street.js?v=2"></script>
-  <script src="app.js?v=2"></script>
+  <script src="rail.js?v=3"></script>
+  <script src="rail-ui.js?v=3"></script>
+  <script src="buses.js?v=3"></script>
+  <script src="events.js?v=3"></script>
+  <script src="energy.js?v=3"></script>
+  <script src="city.js?v=3"></script>
+  <script src="street.js?v=3"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

@@ -186,6 +186,9 @@ function createRequest(originPlace = weightedDemandPlace(true), allowTransit = t
   if (!allowTransit || !request.acceptsTransit || !routeByTransit(request, !event && originPlace.kind !== 'surge')) {
     enqueueRequest(request);
   }
+  request.fare = quoteFare(request);
+  rail.stats.quotes++; rail.stats.quoted += request.fare;
+  if (!request.journey) rail.stats.direct++;
   return request;
 }
 
@@ -263,7 +266,7 @@ function transitHub() {
 function newVehicle(type) {
   const node = transitHub().node;
   return {
-    id: nextVehicleId++, type, node, x: data.nodes[node][0], y: data.nodes[node][1],
+    id: nextVehicleId++, type, kWh:energy.capacity[type]*energy.initial/100, node, x: data.nodes[node][0], y: data.nodes[node][1],
     route: [], links: [], state: 'idle', trips: [], stops: [], onboard: 0,
     segmentDistance: 0, edgeIndex: -1, distance: 0
   };
@@ -272,6 +275,7 @@ function newVehicle(type) {
 function resetSimulation() {
   selectedTrip = null;
   nextVehicleId = 1;
+  energy.initial = energy.start;
   sharedCompleted = 0; nextPoolCheck = 0; poolCursor = 0;
   vehicles = fleetCounts.flatMap((count, type) => Array.from({ length: count }, () => newVehicle(type)));
   document.querySelectorAll('[data-fleet-type]').forEach(input => {
@@ -287,7 +291,8 @@ function resetSimulation() {
   $('vehicle-card').hidden = true;
   $('activity-log').replaceChildren();
   venueEvent = null;
-  resetRail(); resetBuses(); stepBuses();
+  resetRail(); resetBuses(); stepBuses(); resetEnergy();
+  $('energy-fleet').replaceChildren();
   for (let i = 0; i < Math.max(0, Math.min(Math.ceil(vehicles.length * 0.8), vehicles.length - 1)); i++) createRequest();
   dispatchRequests();
   sampleQueue(true);
@@ -296,7 +301,7 @@ function resetSimulation() {
 }
 
 function returnToHub(vehicle) {
-  if (vehicle.lot) return;
+  if (vehicle.lot || vehicle.eventGate != null || isCharging(vehicle)) return;
   const hubNode = transitHub().node;
   if (vehicle.node === hubNode && !vehicle.route.length) {
     vehicle.state = 'idle';
@@ -304,6 +309,7 @@ function returnToHub(vehicle) {
   }
   const route = findRoute(vehicle.node, hubNode);
   if (!route) return;
+  if (!canFinish(vehicle,route.nodes.slice(1))) { sendHome(vehicle,true); return; }
   vehicle.state = 'returning';
   vehicle.route = route.nodes.slice(1); vehicle.links = route.links;
 }
@@ -315,6 +321,7 @@ function serveStops(vehicle) {
     if (pickup) {
       request.pickup = simTime; request.pickupOdometer = vehicle.distance;
       waitTotal += simTime - request.created;
+      recordGateWait(request,1);
       vehicle.onboard += request.party;
       logActivity(`${name} picked up ${request.party} → ${request.destinationName}`);
     } else {
@@ -350,6 +357,10 @@ function planStops(vehicle, stops, congestion = congestionRouting) {
 
 function assignTrip(vehicle, request, plan, directRide) {
   vehicle.lot = null;
+  if (vehicle.eventGate != null) {
+    if (venueEvent && request.event === venueEvent && request.origin === vehicle.eventGate) venueEvent.servedFromGate++;
+    vehicle.eventGate = null;
+  }
   Object.assign(vehicle, plan);
   request.tripStart = vehicle.distance;
   request.tripPath = [[vehicle.x, vehicle.y]];
@@ -393,7 +404,7 @@ function tryPool(request) {
   const choices = vehicles.map(v => poolCandidate(v, request)).filter(Boolean).sort((a, b) => a.score - b.score);
   for (const { vehicle, stops } of choices.slice(0, 3)) {
     const plan = planStops(vehicle, stops);
-    if (!plan) continue;
+    if (!plan || !canFinish(vehicle,plan.route)) continue;
     const [pickup, drop] = plan.stops.filter(s => s.request === request);
     // At least one stretch must actually carry both parties.
     const overlap = vehicle.trips.some(r => {
@@ -421,12 +432,15 @@ function tryPool(request) {
 }
 
 function dispatchRequests() {
-  const idle = vehicles.filter(v => v.state === 'idle' || (requests.length && v.state === 'staging'));
+  const idle = vehicles.filter(v => v.state === 'idle' ||
+    (requests.length && ['staging','eventReady','toEvent'].includes(v.state)));
   let cars = idle.filter(v => v.type < 2).length;
   for (let i = 0; idle.length && i < requests.length;) {
     const request = requests[i];
     if (request.journey && !cars) { i++; continue; }
-    const eligible = idle.filter(v => !request.journey || v.type < 2);
+    const eligible = idle.filter(v => (!request.journey || v.type < 2) &&
+      (v.eventGate == null || (request.event === venueEvent && request.origin === v.eventGate)));
+    if (!eligible.length) { i++; continue; }
     if (!tryPool(request)) {
       const origin = data.nodes[request.origin];
       eligible.sort((a,b) => Math.hypot(a.x-origin[0],a.y-origin[1]) - Math.hypot(b.x-origin[0],b.y-origin[1]));
@@ -445,11 +459,20 @@ function dispatchRequests() {
           if (checked.size === 3 || !eta) break;
         }
       }
-      const plan = planStops(vehicle, tripStops(request));
-      if (!plan) { i++; continue; }
-      idle.splice(idle.indexOf(vehicle), 1);
-      if (vehicle.type < 2) cars--;
-      assignTrip(vehicle, request, plan);
+      // An otherwise nearby vehicle may need to recharge. Keep the
+      // request intact and try another eligible vehicle in the same tick.
+      let assigned = false;
+      for (const v of [vehicle,...eligible.filter(item => item !== vehicle)]) {
+        const plan = planStops(v,tripStops(request));
+        if (!plan) continue;
+        idle.splice(idle.indexOf(v),1);
+        if (v.type < 2) cars--;
+        if (!canFinish(v,plan.route)) {
+          energy.stats.diversions++; sendHome(v,true); continue;
+        }
+        assignTrip(v,request,plan); assigned = true; break;
+      }
+      if (!assigned) { i++; continue; }
     }
     requests.splice(i, 1);
   }
@@ -474,7 +497,11 @@ function arriveAtNext(vehicle) {
   vehicle.segmentDistance = 0; vehicle.edgeIndex = -1;
   for (const stop of vehicle.stops) stop.steps--;
   if (vehicle.stops[0]?.steps === 0) serveStops(vehicle);
-  if (!vehicle.route.length) vehicle.state = 'idle';
+  if (!vehicle.route.length) {
+    if (vehicle.state === 'toCharger') queueAtHub(vehicle);
+    else if (vehicle.state === 'toEvent') vehicle.state = 'eventReady';
+    else vehicle.state = 'idle';
+  }
 }
 
 function sampleQueue(force = false) {
@@ -593,7 +620,13 @@ function recoverRoadAgent(agent, isHuman) {
   releaseIntersection(agent);
   if (!isHuman && agent.stops.length) {
     const plan = planStops(agent, agent.stops, false);
-    if (plan) Object.assign(agent, plan);
+    if (plan && canFinish(agent,plan.route)) Object.assign(agent, plan);
+    agent.recoveryUntil = simTime + 15; agent.stuckTime = 0; recoveredVehicles++;
+    return;
+  }
+  // Unladen vehicles already have a feasible route. Recovery can
+  // release a blocked intersection without replacing the occupied edge.
+  if (!isHuman) {
     agent.recoveryUntil = simTime + 15; agent.stuckTime = 0; recoveredVehicles++;
     return;
   }
@@ -659,16 +692,22 @@ function advanceRoadAgent(agent, dt, isHuman = false) {
 function stepSimulation(dt) {
   simTime += dt;
   if (simTime % 2 === 0) updatePressure();
-  stepRail(); stepBuses(); stepEvent();
+  stepEnergy(dt); stepEvent(); stepRail(); stepBuses();
   demandAccumulator += dt * demand / 3600;
   while (demandAccumulator >= 1) { createRequest(); demandAccumulator--; }
   humanAccumulator += dt * humanRate / 3600;
   while (humanAccumulator >= 1) { createHumanDriver(); humanAccumulator--; }
   dispatchRequests(); sampleQueue(); buildTrafficGrid();
   for (const vehicle of vehicles) {
-    const before = vehicle.distance, staging = vehicle.state === 'staging';
+    const before = vehicle.distance, staging = vehicle.state === 'staging', toEvent = vehicle.state === 'toEvent';
     advanceRoadAgent(vehicle, dt, false);
-    rail.stats.km += (vehicle.distance - before) / 1000;
+    const km = (vehicle.distance-before)/1000;
+    if (energy.enabled) {
+      const used = km*energy.perKm[vehicle.type];
+      energy.stats.used += used; vehicle.kWh -= used;
+    }
+    if (toEvent && venueEvent) venueEvent.stagingKm += km;
+    rail.stats.km += km;
     if (staging) rail.stats.staged += (vehicle.distance - before) / 1000;
   }
   for (const human of humans) {
@@ -881,6 +920,11 @@ function drawTransitHub(zoomRatio) {
   ctx.beginPath(); ctx.arc(p[0], p[1], zoomRatio > 2 ? 11 : 8, 0, Math.PI * 2);
   ctx.fillStyle = '#07101c'; ctx.fill(); ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.5; ctx.stroke();
   ctx.fillStyle = '#22d3ee'; ctx.font = '600 9px IBM Plex Mono, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('H', p[0], p[1]);
+  if (energy.enabled && !$('energy-panel').hidden) {
+    const label = vehicles.filter(v=>v.state==='charging').length+'/'+energy.plugs+' PLUGS';
+    ctx.fillStyle = '#07101c'; ctx.fillRect(p[0]-40,p[1]-32,80,17);
+    ctx.fillStyle = '#60e7bc'; ctx.fillText(label,p[0],p[1]-23);
+  }
   if (layers.labels && zoomRatio > 1.15) {
     ctx.font = '600 9px IBM Plex Mono, monospace'; ctx.textBaseline = 'top';
     ctx.fillStyle = '#07101c'; ctx.fillText('CENTRAL TRANSIT HUB', p[0] + 1, p[1] + 15);
@@ -1082,6 +1126,12 @@ function updateTrips() {
       button.children[1].textContent = request.originName;
       button.children[2].textContent = `→ ${request.destinationName}`;
       button.title = `${request.originName} → ${request.destinationName}`;
+      if (request.fare != null) {
+        const fare = document.createElement('small');
+        fare.className = 'trip-fare';
+        fare.textContent = `${request.party} rider${request.party===1 ? '' : 's'} · ${money(request.fare)} total`;
+        button.append(fare);
+      }
       button.onclick = () => {
         const assigned = vehicles.find(v => v.trips.includes(request));
         if (selectedTrip?.request === request) selectedTrip = null;
@@ -1137,7 +1187,8 @@ function drawVehicles(zoomRatio) {
     if (vehicle.id === selectedVehicle) {
       ctx.beginPath(); ctx.arc(0, 0, size + 6, 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke();
     }
-    ctx.fillStyle = vehicle.state === 'idle' ? '#718198' : type.color;
+    ctx.fillStyle = isCharging(vehicle) ? '#34d399' : vehicle.eventGate != null ? '#ffe199' :
+      vehicle.state === 'idle' ? '#718198' : type.color;
     ctx.fillRect(-size / 2, -size * 0.32, size, size * 0.64);
     ctx.fillStyle = '#06101a'; ctx.fillRect(size * 0.1, -size * 0.22, size * 0.2, size * 0.44);
     ctx.restore();
@@ -1209,10 +1260,12 @@ function updatePressure() {
   for (const human of humans) if (human.edgeIndex >= 0) pressure[human.edgeIndex] += 1;
 }
 function updateUI() {
-  updateRailUI(); updateBusUI(); updateEventUI();
+  updateRailUI(); updateBusUI(); updateEventUI(); updateEnergyUI();
   if (!$('riders-panel').hidden) showStats('rider-stats', [
     ['Pooling vehicles', vehicles.filter(v => v.trips.filter(r => r.pickup !== null).length > 1).length],
-    ['Shared legs completed',sharedCompleted],['Bus boardings',buses.stats.boarded],['Rail boardings',rail.stats.boarded]
+    ['Shared legs completed',sharedCompleted],['Bus boardings',buses.stats.boarded],['Rail boardings',rail.stats.boarded],
+    ['Direct / transit parties',rail.stats.direct+' / '+(rail.stats.quotes-rail.stats.direct)],
+    ['Mean party quote',rail.stats.quotes ? money(rail.stats.quoted/rail.stats.quotes) : '—']
   ]);
   updateTrips();
   $('sim-time').textContent = formatTime(simTime);
@@ -1251,8 +1304,12 @@ function updateUI() {
       const type = TYPE[v.type];
       $('vehicle-name').textContent = `${type.name} ${String(v.id).padStart(2, '0')}`;
       const next = v.stops[0];
-      const destination = next ? (next.pickup ? `Pickup: ${next.request.originName}` : `Drop-off: ${next.request.destinationName}`) : 'Available';
-      $('vehicle-detail').textContent = `${v.yielding ? 'FOLLOWING LANE TRAFFIC · ' : ''}${v.state.toUpperCase()} · ${v.onboard}/${type.cap} riders · ${destination} · ${(v.distance / 1000).toFixed(1)} km`;
+      const destination = next ? (next.pickup ? `Pickup: ${next.request.originName}` : `Drop-off: ${next.request.destinationName}`) : (v.eventGate != null ? venueEvent.venue.name : isCharging(v) ? 'Nicollet & 7th' : '');
+      $('vehicle-detail').textContent = [
+        v.yielding && v.route.length && 'FOLLOWING LANE TRAFFIC',fleetStates[v.state].toUpperCase(),
+        energy.enabled && batteryLabel(v)+' battery',v.onboard+'/'+type.cap+' riders',
+        destination,(v.distance/1000).toFixed(1)+' km'
+      ].filter(Boolean).join(' · ');
       $('follow-vehicle').textContent = following ? 'Stop following' : 'Follow vehicle';
     }
   }
@@ -1308,7 +1365,7 @@ function showStats(id, pairs) {
 function showMode(mode) {
   if (!$('trip-panel').hidden) $('toggle-trips').click();
   const panel = document.querySelector('.right-panel');
-  for (const name of ['fleet','riders','events','buses','rail']) {
+  for (const name of ['fleet','riders','events','buses','rail','energy']) {
     $(name+'-mode').setAttribute('aria-pressed', name === mode);
     if (name !== 'fleet') $(name+'-panel').hidden = name !== mode;
   }
@@ -1319,11 +1376,58 @@ function showMode(mode) {
   if (matchMedia('(max-width:900px)').matches) $('controls').scrollIntoView();
 }
 
+function bindExperiments() {
+  function slider(parent,id,label,config,key,min,max,step,format,apply) {
+    const row = document.createElement('label'), input = document.createElement('input');
+    const value = document.createElement('output');
+    row.className = 'range-label'; row.htmlFor = id;
+    Object.assign(input,{id,type:'range',min,max,step,value:config[key]});
+    row.append(label,value); $(parent).append(row,input);
+    value.value = format(config[key]);
+    input.oninput = () => {
+      config[key] = Number(input.value); value.value = format(config[key]);
+      apply?.();
+    };
+  }
+
+  function fareExample() {
+    const delta = pricing.ride-pricing.transit;
+    const minutes = Math.abs(delta*pricing.sensitivity);
+    $('fare-example').textContent = !minutes ? 'For a solo rider, price adds no time advantage.' :
+      'For a solo rider, '+(delta>0 ? 'transit' : 'an SDEV')+' saves '+money(Math.abs(delta))+
+      '. That is worth '+Number(minutes.toFixed(2))+' min of travel time.';
+  }
+  slider('fare-settings','fare-sensitivity','Time per dollar saved',pricing,'sensitivity',0,10,.5,v=>v+' min/$',fareExample);
+  slider('fare-settings','fare-ride','Direct ride per party',pricing,'ride',0,20,.5,money,fareExample);
+  slider('fare-settings','fare-feeder','Rail feeder per party',pricing,'feeder',0,12,.5,money);
+  slider('fare-settings','fare-transit','Transit per rider',pricing,'transit',0,10,.25,money,fareExample);
+  fareExample();
+  $('bus-transfers').onchange = e => {
+    buses.transfers = e.target.checked; $('transfer-settings').hidden = !buses.transfers;
+  };
+  slider('transfer-settings','transfer-walk','Maximum transfer walk',buses,'maxWalk',50,1200,50,v=>v+' m');
+  $('energy-enabled').onchange = e => { energy.enabled = e.target.checked; $('reset').click(); };
+  $('open-energy').onclick = () => showMode('energy');
+  $('locate-hub').onclick = () => locatePoint(data.nodes[transitHub().node]);
+  slider('power-settings','charge-plugs','Charging plugs',energy,'plugs',1,24,1,String);
+  slider('power-settings','charge-power','Power per plug',energy,'power',10,250,10,v=>v+' kW');
+  slider('power-settings','charge-start','Starting charge · next reset',energy,'start',10,100,5,v=>v+'%');
+  $('auto-stage').onchange = e => {
+    staging.enabled = e.target.checked;
+    $('stage-settings').hidden = $('stage-policy').hidden = !staging.enabled;
+    if (!staging.enabled) releaseEventCars();
+    else if (venueEvent) venueEvent.nextStage = simTime;
+    updateEventUI();
+  };
+  slider('stage-settings','stage-lead','Lead time',staging,'lead',5,60,5,v=>v+' min');
+  slider('stage-settings','stage-percent','Sedan & shuttle cap',staging,'percent',5,80,5,v=>v+'%',updateEventTarget);
+}
+
 function bindEvents() {
-  for (const mode of ['fleet','riders','events','buses','rail']) $(mode+'-mode').onclick = () => showMode(mode);
+  for (const mode of ['fleet','riders','events','buses','rail','energy']) $(mode+'-mode').onclick = () => showMode(mode);
   $('open-buses').onclick = () => showMode('buses');
   $('open-rail').onclick = () => showMode('rail');
-  bindEventsPanel(); bindStreetView();
+  bindExperiments(); bindEventsPanel(); bindStreetView();
   $('toggle-trips').addEventListener('click', () => {
     if (document.querySelector('.detail-open')) showMode('fleet');
     const open = $('trip-panel').hidden;
@@ -1372,6 +1476,7 @@ function bindEvents() {
           for (const request of vehicle.trips) {
             if (request.pickup !== null) {
               waitTotal -= request.pickup - request.created;
+              recordGateWait(request,-1);
               request.pickup = null;
             }
             request.shared = false;
@@ -1380,7 +1485,7 @@ function bindEvents() {
           }
         }
       }
-      fleetCounts[type] = next;
+      fleetCounts[type] = next; updateEventTarget();
       if (selectedVehicle && !vehicles.some(vehicle => vehicle.id === selectedVehicle)) {
         selectedVehicle = null; following = false; $('vehicle-card').hidden = true;
       }
@@ -1489,12 +1594,12 @@ async function init() {
     $('building-count').textContent = data.buildings.length.toLocaleString();
     $('place-count').textContent = data.places.length;
     $('demand-site-total').textContent = data.demandPlaces.length;
-    initRail(await schedule.json(), await busData.json());
+    initEnergy(); initRail(await schedule.json(), await busData.json());
     populatePlaces(); prepareBuildingLabels(); prepareTrafficModel(); fitMap(); resetSimulation();
     $('map-empty').hidden = true;
     document.querySelector('.workspace').inert = false;
     const view = new URLSearchParams(location.search).get('view');
-    if (['events','riders','buses','rail'].includes(view)) showMode(view);
+    if (['events','riders','buses','rail','energy'].includes(view)) showMode(view);
     if (view === 'street' || view === 'stadium') openStreetView(view === 'stadium');
     requestAnimationFrame(frame);
     logActivity(`${data.stats.networkKilometers.toFixed(0)} km directed street network loaded`);

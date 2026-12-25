@@ -4,7 +4,7 @@
 // light rail. They never consume an on-demand fleet vehicle or a rail seat.
 const buses = {
   lines: new Map(), stops: new Map(), patterns: [], live: [], capacity: 40,
-  hits: [], color: '#ff936c'
+  transfers:true, maxWalk:450, hits: [], color: '#ff936c'
 };
 
 function initBuses(snapshot, walk) {
@@ -30,6 +30,16 @@ function initBuses(snapshot, walk) {
       if (dist < offset) { offset = dist; s.curb = n; }
     }
     s.walk = stationDistances(walk, s.curb, Math.sqrt(offset), 1200);
+    // Include both curb offsets. The intervening walk follows the pedestrian
+    // graph, so two close platforms separated by the river can be far apart.
+    s.connections = [];
+    for (const station of rail.stations) {
+      const meters = station.walk.dist[s.curb] + Math.sqrt(offset);
+      if (meters > 1200) continue;
+      const link = {station,stop:s,meters};
+      s.connections.push(link);
+      (station.busLinks ??= []).push(link);
+    }
     s.id = id; buses.stops.set(id,s);
   }
   buses.patterns = snapshot.patterns;
@@ -41,6 +51,14 @@ function initBuses(snapshot, walk) {
   for (const s of sorted) $('bus-stop').add(new Option(s.name + ' · ' + s.id, s.id));
   $('bus-stop').value = sorted.find(s => /7th St & Nicollet/.test(s.name))?.id ?? sorted[0].id;
   $('bus-stop').onchange = updateBusUI;
+  $('inspect-transfer').onclick = () => {
+    const journey = [...rail.journeys].find(j=>j.bus?.link);
+    if (!journey) return;
+    $('toggle-trips').click();
+    showTrip(journey.request); updateTrips();
+    tripRows.get(journey.request)?.scrollIntoView({block:'nearest'});
+    if (matchMedia('(max-width:900px)').matches) $('map-shell').scrollIntoView();
+  };
   $('locate-bus').onclick = () => locatePoint(buses.stops.get($('bus-stop').value).xy);
   $('bus-capacity').oninput = e => {
     buses.capacity = +e.target.value;
@@ -50,7 +68,7 @@ function initBuses(snapshot, walk) {
 
 function resetBuses() {
   buses.live = []; buses.second = -1; buses.day = clockDay();
-  buses.stats = { boarded:0, denied:0, finished:0, wait:0 };
+  buses.stats = { boarded:0, denied:0, finished:0, wait:0, connected:0, missed:0, busFirst:0, railFirst:0 };
   for (const s of buses.stops.values()) s.calls = [];
   buses.runs = [];
   for (let day = buses.day - 1; day <= buses.day + 1; day++) addBusDay(day);
@@ -85,24 +103,82 @@ function busExit(run, index, stop) {
   return run.p.calls.findIndex((c,i) => i > index && c.exit && c.s === stop);
 }
 
-function planBus(request, deadline) {
+// Explore real departures rather than assuming a fixed headway. Keep the
+// first useful run of each pattern, including its boarding restrictions.
+function* busOptions(from, ready, deadline) {
+  const seen = new Set();
+  for (let k = lowerBound(from.calls,ready); k < from.calls.length; k++) {
+    const {run,index,time} = from.calls[k];
+    if (time > deadline || time > ready+3600) break;
+    if (seen.has(run.p)) continue;
+    seen.add(run.p);
+    for (let end=index+1; end<run.p.calls.length; end++) {
+      const call = run.p.calls[end], arrive = run.t[end];
+      if (arrive > deadline) break;
+      if (call.exit && arrive > time) {
+        yield {from,to:call.s,ready,index,end,pattern:run.p,depart:time,arrive};
+      }
+    }
+  }
+}
+
+function planBus(request, deadline, outside) {
+  const connect = buses.transfers && rail.enabled;
+  const ends = !connect ? [] : outside ? [outside] :
+    rail.stations.filter(s => s.walk.dist[request.destination] <= rail.walk);
   let best;
-  for (const s of buses.stops.values()) {
-    const walk = s.walk.dist[request.origin];
-    if (!s.calls.length || walk > rail.walk) continue;
-    const ready = simTime + Math.ceil(walk/1.3) + 15;
-    const seen = new Set();
-    for (let k = lowerBound(s.calls, ready); k < s.calls.length; k++) {
-      const {run, index, time} = s.calls[k];
-      if (time > deadline || time > ready + 3600 || time >= best?.score) break;
-      if (seen.has(run.p)) continue;
-      seen.add(run.p);
-      for (let end = index + 1; end < run.p.calls.length; end++) {
-        const call = run.p.calls[end], meters = call.s.walk.dist[request.destination];
-        if (!call.exit || meters > rail.walk || run.t[end] <= time) continue;
-        const lastWalk = Math.ceil(meters / 1.3), score = run.t[end] + lastWalk;
-        if (score <= deadline && (!best || score < best.score)) {
-          best = { from:s, to:call.s, ready, lastWalk, score, index, end, pattern:run.p, depart:time, arrive:run.t[end] };
+  const foot = (s,node) => ({s,walk:true,time:Math.ceil(s.walk.dist[node]/1.3)});
+  const transfer = link => Math.ceil(link.meters/1.3) + rail.transfer*60;
+  function consider(bus, score, legs, a, b) {
+    if (score > deadline || (best && score >= best.score)) return;
+    best = {bus,score,legs,a,b};
+  }
+  // A walk-up bus may serve the entire trip or connect to light rail.
+  for (const from of buses.stops.values()) {
+    const meters = from.walk.dist[request.origin];
+    if (!from.calls.length || meters > rail.walk) continue;
+    const ready = simTime + Math.ceil(meters/1.3) + 15;
+    for (const bus of busOptions(from,ready,best?.score ?? deadline)) {
+      const last = bus.to.walk.dist[request.destination];
+      if (!outside && last <= rail.walk) {
+        const lastWalk = Math.ceil(last/1.3);
+        consider({...bus,lastWalk},bus.arrive+lastWalk);
+      }
+      if (!ends.length) continue;
+      for (const link of bus.to.connections) {
+        if (link.meters > buses.maxWalk) continue;
+        const change = transfer(link), at = bus.arrive+change;
+        if (at >= (best?.score ?? deadline)) continue;
+        for (const end of ends) {
+          const legs = itinerary(link.station.id,end.id,at,outside?.line);
+          if (!legs) continue;
+          const b = outside ? {s:outside,walk:true,time:0} : foot(end,request.destination);
+          consider({...bus,first:true,link,change},legs.at(-1).arrive+b.time,legs,
+            {s:link.station,walk:true,time:at-simTime},b);
+        }
+      }
+    }
+  }
+  if (!connect || outside) return best;
+  // Also consider the reverse direction. Only search transfer stations
+  // with walkable bus platforms and an actual rail service from this origin.
+  for (const start of rail.stations) {
+    if (start.walk.dist[request.origin] > rail.walk) continue;
+    const a = foot(start,request.origin); a.time += 30;
+    for (const station of rail.stations) {
+      if (!station.busLinks?.length) continue;
+      const legs = itinerary(start.id,station.id,simTime+a.time);
+      if (!legs) continue;
+      for (const link of station.busLinks) {
+        if (link.meters > buses.maxWalk) continue;
+        const change = transfer(link), at = legs.at(-1).arrive+change;
+        if (at >= (best?.score ?? deadline)) continue;
+        for (const bus of busOptions(link.stop,at,best?.score ?? deadline)) {
+          const meters = bus.to.walk.dist[request.destination];
+          if (meters > rail.walk) continue;
+          const lastWalk = Math.ceil(meters/1.3);
+          consider({...bus,first:false,link,change,lastWalk},bus.arrive+lastWalk,legs,
+            a,{s:station,walk:true,time:change});
         }
       }
     }
@@ -112,7 +188,17 @@ function planBus(request, deadline) {
 
 function startBusTrip(request, leg) {
   const j = newJourney(request, [leg], 'bus');
-  Object.assign(j, { phase:'busWalk', phaseStart:simTime, ready:leg.ready });
+  Object.assign(j, { bus:leg, phase:'busWalk', phaseStart:simTime, ready:leg.ready });
+}
+
+function beginConnection(j, toBus) {
+  // Recalculate from actual alighting time. A full vehicle can delay the
+  // first leg, so the original second departure may already have gone.
+  j.phaseStart = simTime;
+  j.ready = simTime + j.bus.change;
+  j.phase = toBus ? 'busWalk' : 'walkIn';
+  j.expected = toBus ? j.bus.depart : j.legs[0].depart;
+  if (j.ready > j.expected) buses.stats.missed++;
 }
 
 function stepBuses() {
@@ -131,10 +217,10 @@ function stepBuses() {
   }
   const waiting = [];
   for (const j of rail.journeys) {
-    if (j.kind !== 'bus' || j.ready > simTime) continue;
+    if (!j.bus || j.ready > simTime) continue;
     if (j.phase === 'busWalk') j.phase = 'busWait';
     if (j.phase === 'busWait') waiting.push(j);
-    if (j.phase === 'busExit') { buses.stats.finished++; finishJourney(j); }
+    if (j.phase === 'busExit') finishJourney(j);
   }
   waiting.sort((a,b) => a.ready - b.ready);
   for (const run of buses.live) {
@@ -143,13 +229,15 @@ function stepBuses() {
       for (const j of run.riders.slice()) {
         if (j.exit !== i) continue;
         run.riders.splice(run.riders.indexOf(j),1); run.load -= j.party;
-        j.run = null; j.phase = 'busExit'; j.phaseStart = simTime; j.ready = simTime + j.legs[0].lastWalk;
+        j.run = null;
+        if (j.bus.first) beginConnection(j,false);
+        else { j.phase = 'busExit'; j.phaseStart = simTime; j.ready = simTime + j.bus.lastWalk; }
       }
       if (run.dep[i] > simTime) break;
       run.next++;
       if (!call.board) continue;
       for (const j of waiting) {
-        const leg = j.legs[0];
+        const leg = j.bus;
         if (j.phase !== 'busWait' || leg.from !== call.s || leg.pattern.line !== run.p.line) continue;
         const exit = busExit(run, i, leg.to);
         if (exit < 0 || run.t[exit] <= simTime) continue;
@@ -157,6 +245,7 @@ function stepBuses() {
         run.load += j.party; run.riders.push(j);
         Object.assign(leg, { pattern:run.p, index:i, end:exit, depart:simTime, arrive:run.t[exit] });
         Object.assign(j, { phase:'busRide', run, exit, phaseStart:simTime });
+        if (leg.link && !leg.first) buses.stats.railFirst++;
         buses.stats.boarded++; buses.stats.wait += simTime - j.ready;
       }
     }
@@ -230,11 +319,20 @@ function updateBusUI() {
     }
     if (!calls.length) board.textContent = 'No departures at this stop';
   }
+  const mixed = [...rail.journeys].filter(j=>j.bus?.link);
+  $('inspect-transfer').disabled = !mixed.length;
+  $('inspect-transfer').textContent = mixed.length ? 'Inspect active transfer · '+mixed.length+' in progress' : 'No transfers in progress';
+  const nearby = s.connections.filter(link=>link.meters<=buses.maxWalk).sort((a,b)=>a.meters-b.meters);
+  $('bus-link').textContent = !buses.transfers || !rail.enabled ? 'Rail connections off' : nearby.length ?
+    'Walk to rail · '+nearby.map(l=>l.station.name+' '+Math.round(l.meters)+' m').join(' · ') :
+    'No station within the transfer limit';
   const stats = buses.stats;
   showStats('bus-stats', [
     ['Waiting at stops', [...rail.journeys].filter(j => j.phase === 'busWait').length],
     ['Parties boarded',stats.boarded],['Passengers aboard',buses.live.reduce((n,r) => n+r.load,0)],
-    ['Completed trips',stats.finished],['Capacity delays',stats.denied],
+    ['Completed with bus',stats.finished],['Bus capacity delays',stats.denied],
+    ['Bus → rail boardings',stats.busFirst],['Rail → bus boardings',stats.railFirst],
+    ['Transfers completed',stats.connected],['Missed connections',stats.missed],
     ['Mean stop wait',stats.boarded ? (stats.wait/stats.boarded/60).toFixed(1)+' min' : '—']
   ]);
 }

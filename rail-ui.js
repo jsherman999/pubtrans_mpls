@@ -72,10 +72,13 @@ function bindRailUI() {
     updateRailUI(); notify(`${s.name} · ${$('arrival-count').value} pickups set for ${railTime(call.time)}`);
   };
   $('save-result').onclick = () => {
+    updateRailUI();
     const record = document.createElement('details'), title = document.createElement('summary');
     title.textContent = `${minuteText(simTime)} · ${rail.enabled ? `Blue ${railFrequency('Blue')} / Green ${railFrequency('Green')}` : 'Rail off'}`;
     const config = document.createElement('p');
     config.textContent = `Seed ${rail.seed} · ${demand}/h · Fleet ${fleetCounts.join('/')} · ${preferences.sedan}% sedan / ${preferences.shuttle}% shuttle · ${preferences.detour}% detour · ${preferences.transit}% transit · Buses ${[...buses.lines.values()].filter(l=>l.enabled).map(l=>l.name).join(', ') || 'off'} · ${buses.capacity} seats · ${humanRate} drivers/h · ${rail.perTrain ? 'Fixed per train' : 'Fixed hourly'} · ${rail.arrivals} parties · ${rail.capacity} seats · ${rail.outbound}% outbound · ${rail.walk} m walk · ${rail.tolerance} min extra transit time · ${rail.transfer} min transfer · ${rail.publicSpaces}/${rail.fleetSpaces} spaces · ${rail.parkShare}% park & ride · ${rail.staging} min staging`;
+    config.textContent += ` · ${buses.transfers ? buses.maxWalk+' m bus transfer walk' : 'Bus transfers off'} · ${pricing.sensitivity} min/$ · Direct ${money(pricing.ride)} · Feeder ${money(pricing.feeder)} · Transit ${money(pricing.transit)} · ${energy.enabled ? energy.initial+'% start, '+energy.plugs+' plugs at '+energy.power+' kW' : 'Charging off'} · ${staging.enabled ? staging.percent+'% event cap, '+staging.lead+' min lead' : 'Event staging off'}`;
+    if (venueEvent) config.textContent += ` · ${venueEvent.venue.name} · ${venueEvent.issued}/${venueEvent.jobs.length} released · ${venueEvent.servedFromGate} dispatched from gates`;
     const results = $('rail-results').cloneNode(true); results.removeAttribute('id');
     record.append(title,config,results); $('saved-runs').prepend(record); notify('Comparison saved for this session.');
   };
@@ -127,6 +130,11 @@ function updateRailUI() {
     ['Local rail · 0 / 1 / 2 car legs',stats.local.join(' / ')],['Inbound / outbound',`${stats.inbound} / ${stats.outbound}`],
     ['Rail boardings / on trains',`${stats.boarded} / ${inView.reduce((n,t)=>n+t.load,0)}`],['Platform wait', avg(stats.wait,stats.boarded)],
     ['Feeder wait', avg(stats.feederWait,stats.feeders)],['Shared feeder legs',stats.pooled],['Missed / capacity delays',`${stats.missed} / ${stats.denied}`],
+    ['Bus ↔ rail completed',buses.stats.connected],['Missed bus ↔ rail transfers',buses.stats.missed],
+    ['Mean party quote',stats.quotes ? money(stats.quoted/stats.quotes) : '—'],
+    ['SDEV kWh used / added',energy.enabled ? energy.stats.used.toFixed(1)+' / '+energy.stats.added.toFixed(1) : 'Off'],
+    ['Mean direct venue pickup wait',meanGateWait(venueEvent)],
+    ['Charging sessions',energy.stats.sessions],['Event staging km',venueEvent?.stagingKm.toFixed(1) ?? '—'],
     ['Bus boardings / delays',`${buses.stats.boarded} / ${buses.stats.denied}`],['Peak road queue',maxQueued],['Fleet / staging km',`${stats.km.toFixed(1)} / ${stats.staged.toFixed(1)}`],
     ['Parked / retrieved',`${stats.parked-stats.retrieved} / ${stats.retrieved}`],['Staged fleet',vehicles.filter(v=>v.lot && v.state==='idle').length],['Lot turnaways',stats.turnaways] ];
   display('rail-results',metrics.map(([name,n]) => `<div class="rail-result">${name}<b>${n}</b></div>`).join(''));
@@ -213,9 +221,9 @@ function inspectRail(x,y) {
 }
 
 function journeyPhase(j) {
-  if (j.kind === 'bus') {
+  if (j.phase.startsWith('bus')) {
     const state = {busRide:'On bus',busWait:'At stop',busWalk:'To stop',busExit:'Walking'};
-    return state[j.phase] + ' · ' + j.legs[0].pattern.line.name;
+    return state[j.phase] + ' · ' + j.bus.pattern.line.name;
   }
   if (j.phase === 'train') return `${j.run.p.line} · ${j.trainId}`;
   if (j.phase === 'waiting') {
@@ -232,40 +240,45 @@ function journeyLabel(j) {
   }
   const parts = [];
   if (j.driver) parts.push('Park & ride');
-  if (j.a) parts.push(j.a.walk ? 'Walk' : 'Ride');
+  const change = j.bus?.link && `Walk ${Math.round(j.bus.link.meters)} m`;
+  if (j.bus?.first) parts.push('Walk',j.bus.from.name,'Bus '+j.bus.pattern.line.name,j.bus.to.name,change);
+  else if (j.a) parts.push(j.a.walk ? 'Walk' : 'Ride');
   for (const leg of j.legs) {
     if (leg.from !== null) parts.push(stationAt(leg.from).name);
     parts.push(leg.pattern.line);
   }
   const end = stationAt(j.legs.at(-1).to);
   if (end) parts.push(end.name);
-  if (j.kind === 'inbound' || j.kind === 'local') parts.push(j.b?.walk ? 'Walk' : 'Ride');
+  if (j.bus && !j.bus.first) parts.push(change,j.bus.from.name,'Bus '+j.bus.pattern.line.name,j.bus.to.name,'Walk');
+  else if (j.kind === 'inbound' || j.kind === 'local') parts.push(j.b?.walk ? 'Walk' : 'Ride');
   if (j.kind === 'inbound') parts.push(`#${j.trainId}`);
   return parts.join(' → ');
 }
 
 function journeyProgress(j) {
   if (j.phase === 'waiting' || j.phase === 'busWait') return 0;
-  const start = j.run ? j.legs[j.step].depart : j.phaseStart;
-  const end = j.run ? j.legs[j.step].arrive : j.ready;
+  const leg = j.phase === 'busRide' ? j.bus : j.legs[j.step];
+  const start = j.run ? leg.depart : j.phaseStart;
+  const end = j.run ? leg.arrive : j.ready;
   return Math.min(100,Math.max(0,Math.floor(100*(simTime-(start ?? simTime))/Math.max(1,end-(start ?? simTime)))));
 }
 
 function journeyLines(j) {
   const lines = [];
-  function foot(node,s) {
-    const points = [];
+  function foot(node,s,start) {
+    const points = start ? [start] : [];
     for (let n = node; n >= 0; n = s.walk.parent[n]) points.push(data.nodes[n]);
     points.push(s.xy); lines.push({points, color:'#fff', dash:[2,5]});
   }
-  if (j.kind === 'bus') {
-    const {from,to,pattern,index,end} = j.legs[0];
-    foot(j.origin,from); foot(j.destination,to);
+  if (j.bus) {
+    const {from,to,pattern,index,end,link,first} = j.bus;
+    if (!link || first) foot(j.origin,from);
+    if (!link || !first) foot(j.destination,to);
+    if (link) foot(link.stop.curb,link.station,link.stop.xy);
     lines.push({color:buses.color,points:pattern.path.filter(pt => pt[2] >= pattern.calls[index].dist && pt[2] <= pattern.calls[end].dist)});
-    return lines;
+    if (!link) return lines;
   }
-  if (j.a?.walk) foot(j.origin,j.a.s);
-  else if (j.a) foot(j.a.s.curb,j.a.s);
+  if (j.a && !j.bus?.first) foot(j.a.walk ? j.origin : j.a.s.curb,j.a.s);
   if (j.driver) foot(j.driver.lot.entrance,j.driver.lot);
   if (j.accessPath) lines.push({points:j.accessPath,color:'#22d3ee'});
   for (const leg of j.legs) {
@@ -277,6 +290,7 @@ function journeyLines(j) {
     if (stationAt(leg.to)) points.push(stationAt(leg.to).xy);
     lines.push({points,color:rail.colors[p.line]});
   }
+  if (j.bus && !j.bus.first) return lines;
   if (j.b?.walk && j.destination !== null) foot(j.destination,j.b.s);
   else if (j.kind === 'inbound' || j.kind === 'local') {
     const s = stationAt(j.legs.at(-1).to);
@@ -304,7 +318,7 @@ function drawJourney(j) {
     ctx.strokeStyle = '#050810'; ctx.lineWidth = 5; ctx.strokeText(title,px,py);
     ctx.fillStyle = '#fff'; ctx.fillText(title,px,py);
   }
-  const point = j.run && (j.kind === 'bus' ? busPoint(j.run) : trainPoint(j.run));
+  const point = j.run && (j.phase === 'busRide' ? busPoint(j.run) : trainPoint(j.run));
   if (point) {
     ctx.beginPath(); ctx.arc(...worldToScreen(...point),12,0,2*Math.PI); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
   }
