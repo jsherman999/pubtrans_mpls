@@ -1,0 +1,103 @@
+'use strict';
+
+// Durations are scenario assumptions in minutes. Nodes refer to the frozen
+// street graph. Distribute loading over four blocks, never the venue centroid.
+const venues = [
+  { name:'U.S. Bank Stadium', xy:[-612,668], nodes:[6783,2757,6800,9302], inbound:90, duration:195, outbound:45, parties:180 },
+  { name:'Target Field', xy:[-2160,-250], nodes:[746,9204,8716,3848], inbound:60, duration:165, outbound:40, parties:120 },
+  { name:'Target Center', xy:[-2070,15], nodes:[6955,872,8912,3345], inbound:45, duration:120, outbound:30, parties:90 }
+];
+let venueEvent = null;
+
+function locatePoint(xy) {
+  [camera.x,camera.y] = xy; camera.scale = camera.fit*4; following = false;
+  setActiveView(null); updateZoomLabel(); $('map-shell').scrollIntoView({block:'nearest'});
+}
+
+// Inverse triangular CDF with jitter within each quantile. A few early
+// arrivals, a peak before the start, then a sharper burst after the finish.
+function waveTime(u, peak) {
+  return u < peak ? Math.sqrt(peak*u) : 1-Math.sqrt((1-peak)*(1-u));
+}
+
+function scheduleEvent(venue, phase, count, delay) {
+  const random = seeded(rail.seed + 8009 + venues.indexOf(venue));
+  const start = simTime + delay*60, waves = [], jobs = [];
+  function add(inbound, at, minutes) {
+    const wave = {inbound, start:at, end:at + minutes*60};
+    waves.push(wave);
+    for (let i = 0; i < count; i++) {
+      const offset = waveTime((i + random())/count, inbound ? .72 : .16);
+      jobs.push({ time:at + Math.floor(offset*minutes*60), inbound, node:venue.nodes[Math.floor(random()*venue.nodes.length)] });
+    }
+  }
+  if (phase !== 'out') add(true,start,venue.inbound);
+  if (phase !== 'in') add(false,start + (phase === 'both' ? (venue.inbound+venue.duration)*60 : 0),venue.outbound);
+  venueEvent = { venue, start, waves, jobs, random, issued:0, rail:0, bus:0, people:0, finished:0 };
+  logActivity(venue.name + ' · ' + jobs.length + ' event trips scheduled');
+  return venueEvent;
+}
+
+function stepEvent() {
+  const e = venueEvent;
+  if (!e || e.stopped) return;
+  while (e.jobs[e.issued]?.time <= simTime) {
+    const {inbound,node} = e.jobs[e.issued++];
+    const gate = { name:e.venue.name, node, kind:'surge' };
+    const other = weightedDemandPlace(inbound,gate,e.random);
+    const r = createRequest(inbound ? other : gate, true, inbound ? gate : other, e);
+    e.people += r.party;
+    if (r.journey?.kind === 'bus') e.bus++;
+    else if (r.journey) e.rail++;
+  }
+}
+
+function bindEventsPanel() {
+  function describe() {
+    const v = venues[$('event-venue').selectedIndex], phase = $('event-phase').value;
+    $('event-model').textContent = (phase === 'out' ? '' : 'Arrivals build over ' + v.inbound + ' min. ') +
+      (phase === 'both' ? 'Event lasts ' + v.duration + ' min. ' : '') +
+      (phase === 'in' ? '' : 'Departures peak about ' + Math.round(.16*v.outbound) + ' min after the finish and taper over ' + v.outbound + ' min. ') +
+      'Four loading areas. Riders can choose transit.';
+  }
+  $('event-venue').onchange = () => { $('event-count').value = venues[$('event-venue').selectedIndex].parties; describe(); };
+  $('event-phase').onchange = describe; describe();
+  $('event-form').onsubmit = event => {
+    event.preventDefault();
+    const e = scheduleEvent(venues[$('event-venue').selectedIndex], $('event-phase').value, +$('event-count').value, +$('event-delay').value);
+    locatePoint(e.venue.xy); updateEventUI();
+  };
+  $('stop-event').onclick = () => { venueEvent.stopped = true; updateEventUI(); };
+  $('locate-event').onclick = () => locatePoint(venueEvent.venue.xy);
+}
+
+function updateEventUI() {
+  const e = venueEvent, active = !!e && !e.stopped && e.issued < e.jobs.length;
+  $('events-mode').dataset.live = active;
+  $('event-form').hidden = active;
+  $('event-progress').hidden = !e;
+  $('stop-event').hidden = !active;
+  if (!e) return;
+  const wave = e.waves.find(w => w.end >= simTime) || e.waves.at(-1);
+  const direction = wave.inbound ? 'Arrivals' : 'Departures';
+  $('event-title').textContent = e.venue.name;
+  $('event-status').textContent = !active ? (e.stopped ? 'Stopped' : 'All requests released') :
+    direction + (simTime < wave.start ? ' start in ' + Math.ceil((wave.start-simTime)/60) + ' min' : ' through ' + railTime(wave.end));
+  $('event-bar').max = e.jobs.length; $('event-bar').value = e.issued;
+  $('event-stats').textContent = e.issued + ' / ' + e.jobs.length + ' parties · ' + e.people + ' people · ' +
+    (e.issued-e.rail-e.bus) + ' direct · ' + e.rail + ' rail · ' + e.bus + ' bus · ' + e.finished + ' completed';
+}
+
+function drawEvent() {
+  const e = venueEvent;
+  if (!e || ((e.stopped || e.issued === e.jobs.length) && e.finished === e.issued)) return;
+  ctx.save(); ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2;
+  for (const node of e.venue.nodes) {
+    ctx.beginPath(); ctx.arc(...worldToScreen(...data.nodes[node]),7,0,2*Math.PI); ctx.stroke();
+  }
+  const [x,y] = worldToScreen(...e.venue.xy);
+  ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.strokeStyle = '#08111e'; ctx.lineWidth = 5; ctx.fillStyle = '#ffca53';
+  const label = e.venue.name + ' · ' + e.issued + '/' + e.jobs.length;
+  ctx.strokeText(label,x,y-30); ctx.fillText(label,x,y-30); ctx.restore();
+}

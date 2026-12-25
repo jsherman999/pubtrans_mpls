@@ -80,7 +80,7 @@ async function main() {
       check(rail.stats.finished===2 && !rail.journeys.size,'rail-only completion');
       fleetCounts=[20,6,4]; demand=120; humanRate=100;
       rail.arrivals=4; rail.capacity=120; rail.parkShare=100; resetSimulation();
-      const initial=vehicles.reduce((n,v)=>n+v.trips.length,0)+requests.length+[...rail.journeys].filter(j=>j.phase==='walkIn').length;
+      const initial=vehicles.reduce((n,v)=>n+v.trips.length,0)+requests.length+[...rail.journeys].filter(j=>j.phase==='walkIn'||j.phase==='busWalk').length;
       for (let i=0;i<28800;i++) {
         stepSimulation(.25);
         if (i%240===0) {
@@ -102,7 +102,7 @@ async function main() {
       }
       const stats={...rail.stats};
       const ordinary = requests.concat(vehicles.flatMap(v=>v.trips)).filter(r=>!r.journey).length;
-      const underway = [...rail.journeys].filter(j=>j.kind==='local'||j.kind==='outbound').length;
+      const underway = [...rail.journeys].filter(j=>j.kind==='local'||j.kind==='outbound'||j.kind==='bus').length;
       check(stats.finished-stats.inbound+ordinary+underway===initial+Math.floor(7200*demand/3600-demandAccumulator+1e-5),'party count drift');
       check(stats.local.every(n=>n>0) && stats.inbound && stats.outbound && stats.retrieved && stats.staged,'missing trip type');
       check(stats.parked-stats.retrieved===humans.filter(h=>h.state==='parked').length,'car retrieval');

@@ -23,7 +23,7 @@ const separation = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
 // Walking follows connected street segments in either direction, not a line
 // across the river. Directed tables estimate motor access to/from each curb.
-function stationDistances(graph, start, offset = 0) {
+function stationDistances(graph, start, offset = 0, limit = Infinity) {
   const dist = new Float32Array(graph.length).fill(Infinity);
   const parent = new Int32Array(graph.length).fill(-1);
   const heap = new MinHeap();
@@ -33,14 +33,14 @@ function stationDistances(graph, start, offset = 0) {
     if (cost !== dist[node]) continue;
     for (const [to, meters] of graph[node]) {
       const next = Math.fround(cost + meters);
-      if (next >= dist[to]) continue;
+      if (next > limit || next >= dist[to]) continue;
       dist[to] = next; parent[to] = node; heap.push(to, next);
     }
   }
   return { dist, parent };
 }
 
-function initRail(snapshot) {
+function initRail(snapshot, busData) {
   rail.bounds = snapshot.bounds;
   rail.stations = snapshot.stations;
   rail.patterns = Object.values(snapshot.patterns);
@@ -65,16 +65,18 @@ function initRail(snapshot) {
     p.full = p.calls.length >= 20;
     p.outside = p.calls.filter(c => c.station === null);
   }
+  initBuses(busData,walk);
   bindRailUI();
 }
 
 function resetRail() {
   rail.localRandom = seeded(rail.seed);
+  rail.preferenceRandom = seeded(rail.seed + 404);
   rail.driverRandom = seeded(rail.seed + 101);
   rail.parkingRandom = seeded(rail.seed + 202);
   rail.visitRandom = seeded(rail.seed + 203);
   rail.modeRandom = seeded(rail.seed + 303);
-  rail.journeys.clear(); rail.runs = []; rail.live = []; rail.second = -1; rail.direct = null;
+  rail.journeys.clear(); rail.runs = []; rail.live = []; rail.second = -1; rail.direct = new Map();
   rail.stats = { finished: 0, legs: 0, missed: 0, denied: 0, boarded: 0, wait: 0,
     staged: 0, km: 0, turnaways: 0, parked: 0, retrieved: 0, local: [0,0,0],
     inbound: 0, outbound: 0, feederWait: 0, feeders: 0, pooled: 0, duration: 0 };
@@ -231,17 +233,10 @@ function accessOptions(node, first, available) {
   return options.sort((a,b) => a.time - b.time).slice(0, 4);
 }
 
-function planRail(request, outside) {
+function planRail(request, outside, direct, deadline) {
   const available = vehicles.filter(v => v.type < 2).length;
   const starts = accessOptions(request.origin, true, available);
   const ends = outside ? [{s:outside, walk:true, meters:0, time:0}] : accessOptions(request.destination, false, available);
-  // One shortest-path tree serves the entire batch at a right-click location.
-  let direct = Infinity;
-  if (!outside && request.originKind === 'surge') {
-    if (rail.direct?.node !== request.origin) rail.direct = {node:request.origin, dist:stationDistances(rail.forward, request.origin).dist};
-    direct = rail.direct.dist[request.destination];
-  } else if (!outside) direct = findRoute(request.origin, request.destination, false).distance;
-  const deadline = vehicles.length ? simTime + direct / 6 + 90 + Math.min(900,requests.length * 25 / vehicles.length) + rail.tolerance * 60 : Infinity;
   let best;
   for (const a of starts) for (const b of ends) {
     const road = a.meters + b.meters;
@@ -262,15 +257,30 @@ function newJourney(request, legs, kind) {
   return j;
 }
 
-function routeByRail(request, automatic) {
-  if (!rail.enabled) return false;
+function routeByTransit(request, automatic) {
+  if (!rail.enabled && !buses.runs.length) return false;
   let outside;
-  if (automatic && rail.modeRandom() * 100 < rail.outbound) {
+  if (rail.enabled && automatic && rail.modeRandom() * 100 < rail.outbound) {
     const line = rail.modeRandom() < 0.5 ? 'Blue' : 'Green';
     const stops = rail.patterns.find(p => p.line === line && p.full && !p.inbound).outside;
     outside = { ...stops[Math.floor(rail.modeRandom() * stops.length)], line };
   }
-  const plan = planRail(request, outside);
+  // Cache the distance trees for repeated departures from venue gates.
+  let direct = Infinity;
+  if (!outside && request.originKind === 'surge') {
+    if (!rail.direct.has(request.origin)) {
+      if (rail.direct.size >= 8) rail.direct.delete(rail.direct.keys().next().value);
+      rail.direct.set(request.origin, stationDistances(rail.forward,request.origin).dist);
+    }
+    direct = rail.direct.get(request.origin)[request.destination];
+  } else if (!outside) direct = findRoute(request.origin, request.destination, false).distance;
+  const deadline = vehicles.length ? simTime + direct/6 + 90 + Math.min(900,requests.length*25/vehicles.length) + rail.tolerance*60 : Infinity;
+  const plan = rail.enabled && planRail(request,outside,direct,deadline);
+  const bus = !outside && buses.runs.length && planBus(request,deadline);
+  if (bus && (!plan || bus.score < plan.score)) {
+    startBusTrip(request,bus);
+    return true;
+  }
   if (!plan) return false;
   const {a,b,legs} = plan;
   const j = newJourney(request, legs, outside ? 'outbound' : 'local');
@@ -287,6 +297,7 @@ function routeByRail(request, automatic) {
 
 function finishJourney(j) {
   rail.journeys.delete(j);
+  if (j.request.event) j.request.event.finished++;
   const stats = rail.stats;
   stats.finished++; stats.duration += simTime - j.start;
   if (j.kind === 'local') stats.local[j.roads]++;
@@ -296,7 +307,7 @@ function finishJourney(j) {
 function roadLegDone(r) {
   const j = r.journey, stats = rail.stats;
   stats.legs++;
-  if (!j) { stats.finished++; stats.duration += simTime - r.created; return; }
+  if (!j) { if (r.event) r.event.finished++; stats.finished++; stats.duration += simTime - r.created; return; }
   stats.feeders++; stats.feederWait += r.pickup - r.created;
   if (r.shared) stats.pooled++;
   j.roads++;
@@ -322,7 +333,7 @@ function releaseManifest(run, index, s) {
     run.load -= party;
     const random = seeded(seed), place = weightedDemandPlace(false, {node:s.curb}, random);
     const request = { party, origin:null, originName:run.p.calls[0].name, destination:place.node,
-      destinationName:place.name, willing:random() * 100 < sedanShare };
+      destinationName:place.name, ...partyPreferences(random,random) };
     const j = newJourney(request, [{from:null, to:s.id, pattern:run.p, arrive:run.t[index]}], 'inbound');
     j.phase = 'toCurb'; j.phaseStart = simTime; j.ready = simTime + 60; j.trainId = run.id;
   }

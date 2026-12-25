@@ -14,7 +14,7 @@ async function main() {
     // Isolate road dispatch: inbound trains generate unrelated pickup batches.
     await page.click('#rail-mode');
     await page.uncheck('#rail-enabled');
-    await page.click('#fleet-mode');
+    await page.click('#riders-mode');
     for (const key of ['Home', 'End']) {
       await page.locator('#sedan-share').press(key);
       const willing = await page.evaluate(() => createRequest().willing);
@@ -30,14 +30,14 @@ async function main() {
       const nodes = findRoute(origin, destination, false).nodes;
       const middle = nodes[Math.floor(nodes.length / 3)];
       const later = nodes[Math.floor(nodes.length * 2 / 3)];
-      function setup(type, willing, secondWilling, size = 2, from = middle, to = later) {
+      function setup(type, willing, secondWilling, size = 2, from = middle, to = later, firstPrefs = {}, secondPrefs = {}) {
         fleetCounts = [0, 0, 0]; fleetCounts[type] = 1;
         resetSimulation();
         const vehicle = vehicles[0];
-        const first = { origin, destination, party: 2, willing, created: 0, pickup: null };
+        const first = { ...firstPrefs, origin, destination, party: 2, willing, created: 0, pickup: null };
         requests.push(first); dispatchRequests(); stepSimulation(0.25);
         const edge = vehicle.route[0];
-        const second = { origin: from, destination: to, party: size, willing: secondWilling, created: simTime, pickup: null };
+        const second = { ...secondPrefs, origin: from, destination: to, party: size, willing: secondWilling, created: simTime, pickup: null };
         requests.push(second); dispatchRequests(); updateUI();
         check(vehicle.route[0] === edge, 'replanning changed the current edge');
         return vehicle;
@@ -52,6 +52,10 @@ async function main() {
       const spur = nodes.slice(Math.floor(nodes.length / 4), Math.floor(nodes.length / 2))
         .flatMap(node => adjacency[node].map(i => edgeLookup[i]))
         .find(link => link[1] < 70 && !nodes.includes(link[0]) && !data.edges[link[4] % data.edges.length][4]);
+      const optOut = {shuttleWilling:false};
+      check(setup(1,true,true,2,middle,later,optOut).trips.length===1, 'first party refused shuttle pooling');
+      check(setup(1,true,true,2,middle,later,{},optOut).trips.length===1, 'second party refused shuttle pooling');
+      check(setup(1,true,true,2,spur[0],later,{detour:0}).trips.length===1, 'zero detour allowance');
       const rerouted = setup(1, false, false, 2, spur[0], later);
       check(rerouted.trips.length === 2 && rerouted.route.includes(spur[0]), 'missed a short detour');
       check(rerouted.route.at(-1) === destination, 'detour lost the original destination');

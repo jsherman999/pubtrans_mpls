@@ -5,20 +5,6 @@ const minuteText = seconds => formatTime(seconds).slice(0, 5);
 const railFrequency = line => rail[line] ? `${rail[line]} min` : 'Published';
 const railTime = t => `${minuteText(t)}${Math.floor((t + START) / DAY) > clockDay() ? ' +1' : ''}`;
 
-function showRailPanel(open) {
-  if (!$('trip-panel').hidden) $('toggle-trips').click();
-  $('rail-panel').hidden = !open;
-  $('rail-mode').setAttribute('aria-pressed', open);
-  $('fleet-mode').setAttribute('aria-pressed', !open);
-  const panel = document.querySelector('.right-panel');
-  panel.classList.toggle('rail-open', open); panel.scrollTop = 0;
-  document.querySelector('a[href="#controls"]').textContent = open ? 'Light rail' : 'Fleet & metrics';
-  if (open) {
-    updateRailUI();
-    if (matchMedia('(max-width:900px)').matches) $('controls').scrollIntoView();
-  }
-}
-
 function railSlider(parent, key, label, min, max, step, unit, apply) {
   const row = document.createElement('label'); row.className = 'range-label';
   const out = document.createElement('output'), input = document.createElement('input');
@@ -43,8 +29,6 @@ function bindRailUI() {
     [camera.x,camera.y] = s.xy; camera.scale = camera.fit * 4; following = false;
     setActiveView(null); updateZoomLabel(); $('map-shell').scrollIntoView({block:'nearest'});
   };
-  $('open-rail').onclick = $('rail-mode').onclick = () => showRailPanel(true);
-  $('fleet-mode').onclick = () => showRailPanel(false);
   $('rail-enabled').onchange = e => { rail.enabled = e.target.checked; $('reset').click(); };
   const reschedule = () => { rebuildSchedule(); updateRailUI(); };
   for (const line of ['Blue','Green']) {
@@ -72,8 +56,8 @@ function bindRailUI() {
   railSlider('rail-routing','arrivals','Parties / baseline train',0,30,1,'',reschedule);
   railSlider('rail-routing','outbound','Off-map share',0,100,1,'%');
   railSlider('rail-routing','capacity','Train places',4,500,1,'',reschedule);
-  railSlider('rail-routing','walk','Walk limit per end',0,1200,50,' m');
-  railSlider('rail-routing','tolerance','Rail preference',0,30,1,' min');
+  railSlider('transit-routing','walk','Walk limit per end',0,1200,50,' m');
+  railSlider('transit-routing','tolerance','Extra transit time allowed',0,30,1,' min');
   railSlider('rail-routing','transfer','Transfer time',1,10,1,' min');
   railSlider('rail-parking','parkShare','Drivers considering rail',0,100,5,'%');
   railSlider('rail-parking','publicSpaces','Public spaces / lot',0,100,1,'');
@@ -89,9 +73,9 @@ function bindRailUI() {
   };
   $('save-result').onclick = () => {
     const record = document.createElement('details'), title = document.createElement('summary');
-    title.textContent = `${minuteText(simTime)} · ${rail.enabled ? `Blue ${railFrequency('Blue')} / Green ${railFrequency('Green')}` : 'Road only'}`;
+    title.textContent = `${minuteText(simTime)} · ${rail.enabled ? `Blue ${railFrequency('Blue')} / Green ${railFrequency('Green')}` : 'Rail off'}`;
     const config = document.createElement('p');
-    config.textContent = `Seed ${rail.seed} · ${demand}/h · Fleet ${fleetCounts.join('/')} · ${sedanShare}% willing · ${humanRate} drivers/h · ${rail.perTrain ? 'Fixed per train' : 'Fixed hourly'} · ${rail.arrivals} parties · ${rail.capacity} seats · ${rail.outbound}% outbound · ${rail.walk} m walk · ${rail.tolerance} min preference · ${rail.transfer} min transfer · ${rail.publicSpaces}/${rail.fleetSpaces} spaces · ${rail.parkShare}% park & ride · ${rail.staging} min staging`;
+    config.textContent = `Seed ${rail.seed} · ${demand}/h · Fleet ${fleetCounts.join('/')} · ${preferences.sedan}% sedan / ${preferences.shuttle}% shuttle · ${preferences.detour}% detour · ${preferences.transit}% transit · Buses ${[...buses.lines.values()].filter(l=>l.enabled).map(l=>l.name).join(', ') || 'off'} · ${buses.capacity} seats · ${humanRate} drivers/h · ${rail.perTrain ? 'Fixed per train' : 'Fixed hourly'} · ${rail.arrivals} parties · ${rail.capacity} seats · ${rail.outbound}% outbound · ${rail.walk} m walk · ${rail.tolerance} min extra transit time · ${rail.transfer} min transfer · ${rail.publicSpaces}/${rail.fleetSpaces} spaces · ${rail.parkShare}% park & ride · ${rail.staging} min staging`;
     const results = $('rail-results').cloneNode(true); results.removeAttribute('id');
     record.append(title,config,results); $('saved-runs').prepend(record); notify('Comparison saved for this session.');
   };
@@ -100,8 +84,8 @@ function bindRailUI() {
 const callKey = c => `${c.run.day}/${c.run.id}/${c.index}`;
 function updateRailUI() {
   const inView = rail.live.filter(r => trainPoint(r));
-  $('rail-status').textContent = rail.enabled ? `${inView.length} ON MAP` : 'OFF';
-  $('rail-summary').textContent = !rail.enabled ? 'Road only' : rail.Blue || rail.Green ? `B ${rail.Blue || 'GTFS'} / G ${rail.Green || 'GTFS'}` : 'Blue & Green lines';
+  $('rail-status').textContent = rail.enabled ? `${inView.length} TRAINS` : 'RAIL OFF';
+  $('rail-summary').textContent = !rail.enabled ? 'Rail off' : rail.Blue || rail.Green ? `B ${rail.Blue || 'GTFS'} / G ${rail.Green || 'GTFS'}` : 'Blue & Green lines';
   if ($('rail-panel').hidden) return;
   const s = stationAt(+$('rail-station').value), stats = rail.stats, usage = parkingUsage(s);
   $('rail-clock').textContent = formatTime(simTime);
@@ -143,7 +127,7 @@ function updateRailUI() {
     ['Local rail · 0 / 1 / 2 car legs',stats.local.join(' / ')],['Inbound / outbound',`${stats.inbound} / ${stats.outbound}`],
     ['Rail boardings / on trains',`${stats.boarded} / ${inView.reduce((n,t)=>n+t.load,0)}`],['Platform wait', avg(stats.wait,stats.boarded)],
     ['Feeder wait', avg(stats.feederWait,stats.feeders)],['Shared feeder legs',stats.pooled],['Missed / capacity delays',`${stats.missed} / ${stats.denied}`],
-    ['Peak road queue',maxQueued],['Fleet / staging km',`${stats.km.toFixed(1)} / ${stats.staged.toFixed(1)}`],
+    ['Bus boardings / delays',`${buses.stats.boarded} / ${buses.stats.denied}`],['Peak road queue',maxQueued],['Fleet / staging km',`${stats.km.toFixed(1)} / ${stats.staged.toFixed(1)}`],
     ['Parked / retrieved',`${stats.parked-stats.retrieved} / ${stats.retrieved}`],['Staged fleet',vehicles.filter(v=>v.lot && v.state==='idle').length],['Lot turnaways',stats.turnaways] ];
   display('rail-results',metrics.map(([name,n]) => `<div class="rail-result">${name}<b>${n}</b></div>`).join(''));
 }
@@ -153,9 +137,13 @@ function trainPoint(run) {
   if (i >= run.t.length) return null;
   const t = Math.max(0, simTime - run.t[i-1] - 8) / Math.max(1,run.t[i]-run.t[i-1]-8);
   const d = p.calls[i-1].dist + (p.calls[i].dist-p.calls[i-1].dist) * t;
-  const k = p.path.findIndex(pt => pt[2] >= d);
-  if (k < 0 || d < p.path[0][2]) return null;
-  const a = p.path[Math.max(0,k-1)], b = p.path[k], f = (d-a[2])/(b[2]-a[2] || 1);
+  return pointAlongPath(p.path,d);
+}
+
+function pointAlongPath(path,d) {
+  const k = path.findIndex(pt => pt[2] >= d);
+  if (k < 0 || d < path[0][2]) return null;
+  const a = path[Math.max(0,k-1)], b = path[k], f = (d-a[2])/(b[2]-a[2] || 1);
   const x = a[0]+(b[0]-a[0])*f, y = a[1]+(b[1]-a[1])*f;
   const [l,u,r,v] = rail.bounds;
   if (x < l || x > r || y < u || y > v) return null;
@@ -221,10 +209,14 @@ function inspectRail(x,y) {
   rail.inspectedTrain = hit.run;
   const next = hit.run?.p.calls.slice(hit.run.next).find(c => c.station !== null);
   $('rail-station').value = hit.s?.id ?? next?.station ?? hit.run.p.calls[hit.run.next-1]?.station ?? 0;
-  showRailPanel(true); return true;
+  showMode('rail'); return true;
 }
 
 function journeyPhase(j) {
+  if (j.kind === 'bus') {
+    const state = {busRide:'On bus',busWait:'At stop',busWalk:'To stop',busExit:'Walking'};
+    return state[j.phase] + ' · ' + j.legs[0].pattern.line.name;
+  }
   if (j.phase === 'train') return `${j.run.p.line} · ${j.trainId}`;
   if (j.phase === 'waiting') {
     const ride = nextRide(j.legs[j.step], simTime);
@@ -234,6 +226,10 @@ function journeyPhase(j) {
 }
 
 function journeyLabel(j) {
+  if (j.kind === 'bus') {
+    const leg = j.legs[0];
+    return `Walk → ${leg.from.name} → Bus ${leg.pattern.line.name} → ${leg.to.name} → Walk`;
+  }
   const parts = [];
   if (j.driver) parts.push('Park & ride');
   if (j.a) parts.push(j.a.walk ? 'Walk' : 'Ride');
@@ -249,7 +245,7 @@ function journeyLabel(j) {
 }
 
 function journeyProgress(j) {
-  if (j.phase === 'waiting') return 0;
+  if (j.phase === 'waiting' || j.phase === 'busWait') return 0;
   const start = j.run ? j.legs[j.step].depart : j.phaseStart;
   const end = j.run ? j.legs[j.step].arrive : j.ready;
   return Math.min(100,Math.max(0,Math.floor(100*(simTime-(start ?? simTime))/Math.max(1,end-(start ?? simTime)))));
@@ -261,6 +257,12 @@ function journeyLines(j) {
     const points = [];
     for (let n = node; n >= 0; n = s.walk.parent[n]) points.push(data.nodes[n]);
     points.push(s.xy); lines.push({points, color:'#fff', dash:[2,5]});
+  }
+  if (j.kind === 'bus') {
+    const {from,to,pattern,index,end} = j.legs[0];
+    foot(j.origin,from); foot(j.destination,to);
+    lines.push({color:buses.color,points:pattern.path.filter(pt => pt[2] >= pattern.calls[index].dist && pt[2] <= pattern.calls[end].dist)});
+    return lines;
   }
   if (j.a?.walk) foot(j.origin,j.a.s);
   else if (j.a) foot(j.a.s.curb,j.a.s);
@@ -302,7 +304,7 @@ function drawJourney(j) {
     ctx.strokeStyle = '#050810'; ctx.lineWidth = 5; ctx.strokeText(title,px,py);
     ctx.fillStyle = '#fff'; ctx.fillText(title,px,py);
   }
-  const point = j.run && trainPoint(j.run);
+  const point = j.run && (j.kind === 'bus' ? busPoint(j.run) : trainPoint(j.run));
   if (point) {
     ctx.beginPath(); ctx.arc(...worldToScreen(...point),12,0,2*Math.PI); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
   }
